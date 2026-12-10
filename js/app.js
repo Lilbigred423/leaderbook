@@ -41,10 +41,7 @@ const SOLDIER_FIELDS = [
   {k:'qualDate',l:'Qual date',t:'date'},
   {k:'bodyComp',l:'Body comp (AR 600-9)',t:'select',o:['Pass','Fail','Exempt']},
   {k:'bodyCompDate',l:'Body comp date',t:'date'},
-  {k:'profile',l:'Profile',t:'select',o:['None','Temporary','Permanent']},
-  {k:'profileExp',l:'Profile expires',t:'date'},
-  {k:'medpros',l:'MEDPROS',t:'select',o:['Green','Amber','Red']},
-  {k:'dental',l:'Dental class',t:'select',o:['1','2','3','4']},
+  {k:'pha',l:'PHA date',t:'date'},
   {sec:'Career'},
   {k:'schools',l:'Schools / Courses',t:'area'},
   {k:'awards',l:'Awards',t:'area'},
@@ -73,6 +70,15 @@ function normalize(d){
     settings: Object.assign(b.settings, d.settings || {})
   };
   if (!out.profile.unit && out.settings.unit) out.profile.unit = out.settings.unit;
+  // Counseling is only two dates per soldier now: last counseled and next due. Older counseling write-ups are reduced to those dates.
+  for (const c of out.counselings) {
+    const s = out.soldiers.find(x => x.id === c.sid);
+    if (s && c.date && (!s.lastCounsel || c.date > s.lastCounsel)) { s.lastCounsel = c.date; s.nextCounsel = c.followUp || ''; }
+  }
+  out.counselings = [];
+  // Medical details were removed. Only the PHA date is kept.
+  out.soldiers.forEach(s => ['profile','profileExp','medpros','dental'].forEach(k => { delete s[k]; }));
+  ['blood','profile','profileNote','profileExp','medpros','dental'].forEach(k => { delete out.me[k]; });
   return out;
 }
 function load(){ try { return normalize(JSON.parse(localStorage.getItem(KEY) || '{}')); } catch(e){ return blank(); } }
@@ -105,7 +111,12 @@ const fullNm = s => s ? `${nm(s)}${s.first ? ', ' + s.first : ''}` : 'Unknown';
 const isPresent = st => PRESENT.includes(st || 'Present');
 const rankIdx = r => { const i = RANKS.indexOf(r); return i < 0 ? -1 : i; };
 const sortSoldiers = arr => [...arr].sort((a,b) => (a.squad||'~').localeCompare(b.squad||'~') || rankIdx(b.rank) - rankIdx(a.rank) || (a.last||'').localeCompare(b.last||''));
-const lastCounsel = sid => db.counselings.filter(c => c.sid === sid && c.date).sort((a,b) => b.date.localeCompare(a.date))[0];
+// Next counseling due: the date that was set, otherwise the last counseling plus the "counsel every" days.
+function counselNext(s){
+  if (s.nextCounsel) return s.nextCounsel;
+  if (!s.lastCounsel) return '';
+  const d = pd(s.lastCounsel); d.setDate(d.getDate() + (+db.settings.counselDays || 30)); return iso(d);
+}
 function nextBday(dob){ const b = pd(dob), t = today(); const n = new Date(t.getFullYear(), b.getMonth(), b.getDate()); if (n < t) n.setFullYear(t.getFullYear()+1); return Math.round((n - t) / DAY); }
 function age(dob){ const b = pd(dob), t = today(); let a = t.getFullYear() - b.getFullYear(); if (t < new Date(t.getFullYear(), b.getMonth(), b.getDate())) a--; return a; }
 function statusCls(st){ st = st || 'Present'; return isPresent(st) ? 'g' : st === 'AWOL' ? 'r' : 'a'; }
@@ -157,19 +168,17 @@ function readForm(el){ const o = {}; new FormData(el).forEach((v,k) => o[k] = ty
 
 // ---------- alerts ----------
 function alerts(){
-  const out = [], cd = +db.settings.counselDays || 30;
+  const out = [];
   for (const s of db.soldiers) {
     const n = nm(s), go = '#/soldier/' + s.id, missing = [];
-    const lc = lastCounsel(s.id);
-    if (!lc) missing.push('counseling');
-    else { const d = daysSince(lc.date); if (d > cd) out.push({lvl:'red', t:n, sub:`Counseling overdue — last one ${d} days ago`, go}); }
-    if (lc && lc.followUp) { const d = daysUntil(lc.followUp); if (d <= 7) out.push({lvl: d < 0 ? 'red' : 'amber', t:n, sub: d < 0 ? `Counseling follow-up ${-d} days past (${mil(lc.followUp)})` : `Counseling follow-up ${d === 0 ? 'today' : 'in ' + d + ' days'}`, go}); }
+    const next = counselNext(s);
+    if (!s.lastCounsel) missing.push('counseling');
+    if (next) { const d = daysUntil(next); if (d < 0) out.push({lvl:'red', t:n, sub:`Counseling overdue — was due ${mil(next)} (${-d} days ago)`, go}); else if (d <= 7) out.push({lvl:'amber', t:n, sub:`Counseling due ${d === 0 ? 'today' : 'in ' + d + ' days'} (${mil(next)})`, go}); }
     if (s.ets) { const d = daysUntil(s.ets); if (d >= 0 && d <= 120) out.push({lvl: d <= 60 ? 'red' : 'amber', t:n, sub:`ETS in ${d} days (${mil(s.ets)})`, go}); }
     if (!s.acftDate) missing.push('AFT'); else { const d = daysSince(s.acftDate); if (d > 180) out.push({lvl:'red', t:n, sub:`AFT is ${d} days old`, go}); }
     if (!s.qualDate) missing.push('weapon qual'); else { const d = daysSince(s.qualDate); if (d > 365) out.push({lvl:'red', t:n, sub:`Weapon qual is ${d} days old`, go}); }
     if (s.bodyComp === 'Fail') out.push({lvl:'red', t:n, sub:'Failed body composition', go});
-    if (s.profile && s.profile !== 'None' && s.profileExp) { const d = daysUntil(s.profileExp); if (d < 0) out.push({lvl:'red', t:n, sub:`Profile expired ${mil(s.profileExp)}`, go}); else if (d <= 14) out.push({lvl:'amber', t:n, sub:`Profile expires in ${d} days`, go}); }
-    if (s.medpros === 'Red' || s.dental === '3' || s.dental === '4') out.push({lvl:'red', t:n, sub:`Medical readiness: ${[s.medpros === 'Red' ? 'MEDPROS red' : '', (s.dental === '3' || s.dental === '4') ? 'dental class ' + s.dental : ''].filter(Boolean).join(', ')}`, go});
+    if (s.pha) { const d = daysSince(s.pha); if (d > 365) out.push({lvl:'amber', t:n, sub:`PHA is ${d} days old`, go}); }
     if (s.dob) { const d = nextBday(s.dob); if (d <= 14) out.push({lvl:'blue', t:n, sub: d === 0 ? 'Birthday today' : `Birthday in ${d} days (${mil(s.dob).slice(0,5)})`, go}); }
     if (missing.length) out.push({lvl:'amber', t:n, sub:'No record: ' + missing.join(', '), go});
   }
@@ -222,7 +231,7 @@ function fmtVal(f, v, s){
   if (f.t === 'date') {
     let extra = '';
     if (f.k === 'dob') extra = ` · age ${age(v)}`;
-    else if (f.k === 'ets' || f.k === 'profileExp') { const d = daysUntil(v); extra = d >= 0 ? ` · in ${d} days` : ` · ${-d} days ago`; }
+    else if (f.k === 'ets') { const d = daysUntil(v); extra = d >= 0 ? ` · in ${d} days` : ` · ${-d} days ago`; }
     else if (['acftDate','aftDate','qualDate','bodyCompDate','arrived','pha'].includes(f.k)) extra = ` · ${daysSince(v)} days ago`;
     return esc(mil(v)) + `<span style="color:var(--mut)">${extra}</span>`;
   }
@@ -243,9 +252,10 @@ function viewSoldier(id){
       ${phone || s.email ? `<div class="qa">${phone ? `<a class="btn" href="tel:${esc(phone)}">Call</a><a class="btn" href="sms:${esc(phone)}">Text</a>` : ''}${s.email ? `<a class="btn" href="mailto:${esc(s.email)}">Email</a>` : ''}</div>` : ''}
     </div>`;
   // counselings
-  const cs = db.counselings.filter(c => c.sid === id).sort((a,b) => (b.date||'').localeCompare(a.date||''));
-  body += `<h2>Counselings <button class="btn" data-go="#/counsel/new/${id}">+ Add</button></h2>`;
-  body += cs.length ? `<div class="list">${cs.map(c => counselRow(c, false)).join('')}</div>` : empty('No counselings recorded.');
+  const cn = counselNext(s);
+  body += `<h2>Counseling <button class="btn" data-go="#/counsel/new/${id}">Update</button></h2><div class="card kv">
+    <div><dt>Last counseling</dt><dd>${s.lastCounsel ? esc(mil(s.lastCounsel)) + `<span style="color:var(--mut)"> · ${daysSince(s.lastCounsel)} days ago</span>` : 'None recorded'}</dd></div>
+    <div><dt>Next counseling due</dt><dd>${cn ? esc(mil(cn)) + `<span style="color:var(--mut)"> · ${daysUntil(cn) >= 0 ? 'in ' + daysUntil(cn) + ' days' : -daysUntil(cn) + ' days overdue'}</span>` : '—'}</dd></div></div>`;
   // tasks
   const ts = db.tasks.filter(t => t.sid === id && !t.done).sort(byDue);
   if (ts.length) body += `<h2>Open tasks</h2><div class="list">${ts.map(taskRow).join('')}</div>`;
@@ -273,45 +283,33 @@ function viewSoldierForm(id){
   return {title: id ? 'Edit ' + nm(s) : 'New Soldier', back: id ? '#/soldier/' + id : '#/roster', body};
 }
 
-function counselRow(c, showName = true){
-  const s = getS(c.sid);
-  const head = showName ? `<b>${esc(nm(s))}</b> · ${esc(c.type || 'Counseling')}` : `<b>${esc(c.type || 'Counseling')}</b>`;
-  return `<button class="row" data-go="#/counsel/${c.id}"><div class="main">${head}<div class="sub">${esc(mil(c.date))}${c.summary ? ' — ' + esc(c.summary) : ''}</div></div><span class="chev">›</span></button>`;
-}
-
+// Counseling: just when each soldier was last counseled and when the next one is due.
 function viewCounselList(){
-  const cd = +db.settings.counselDays || 30;
-  const due = sortSoldiers(db.soldiers).map(s => { const lc = lastCounsel(s.id); return {s, d: lc ? daysSince(lc.date) : null}; })
-    .filter(x => x.d === null || x.d > cd).sort((a,b) => (b.d ?? 1e9) - (a.d ?? 1e9));
-  let body = `<h2>Due (every ${cd} days) <small>${due.length || ''}</small></h2>`;
-  body += !db.soldiers.length ? empty('Add soldiers to the roster first.') : due.length ? `<div class="list">${due.map(x => `<button class="row" data-go="#/counsel/new/${x.s.id}"><span class="dot ${x.d === null ? 'amber' : 'red'}"></span><div class="main"><b>${esc(nm(x.s))}</b><div class="sub">${x.d === null ? 'Never counseled' : `Last counseled ${x.d} days ago`}</div></div><span class="btn">+ Counsel</span></button>`).join('')}</div>` : empty('Everyone is current. Good work.');
-  const all = [...db.counselings].sort((a,b) => (b.date||'').localeCompare(a.date||''));
-  body += `<h2>History <small>${all.length || ''}</small></h2>` + (all.length ? `<div class="list">${all.map(c => counselRow(c)).join('')}</div>` : empty('No counselings recorded yet.'));
-  return {title:'Counseling', right: db.soldiers.length ? btn('+ New', '#/counsel/new', 'pri') : '', body};
+  const rows = sortSoldiers(db.soldiers).map(s => ({s, next: counselNext(s)}))
+    .sort((a, b) => (a.next || '0000').localeCompare(b.next || '0000'));
+  let body = `<p class="note" style="margin:14px 4px 0">Tap a soldier to record a counseling and set the next due date. Default is every ${+db.settings.counselDays || 30} days (change under More, then Settings).</p>`;
+  body += !db.soldiers.length ? empty('Add soldiers to the roster first.') : `<div class="list" style="margin-top:12px">${rows.map(({s, next}) => {
+    const d = next ? daysUntil(next) : null, dot = d === null || d < 0 ? (d === null ? 'amber' : 'red') : d <= 7 ? 'amber' : 'green';
+    return `<button class="row" data-go="#/counsel/new/${s.id}"><span class="dot ${dot}"></span><div class="main"><b>${esc(nm(s))}</b><div class="sub">Last: ${s.lastCounsel ? esc(mil(s.lastCounsel)) : 'never'} · Next: ${next ? esc(mil(next)) + (d < 0 ? ' (overdue)' : '') : 'not set'}</div></div><span class="chev">›</span></button>`;
+  }).join('')}</div>`;
+  return {title:'Counseling', body};
 }
-
 function counselFields(){
   return [
     {k:'sid', l:'Soldier', t:'select', o:soldierOpts(), req:1},
-    {k:'type', l:'Type', t:'select', o:COUNSEL_TYPES},
-    {k:'date', l:'Date', t:'date', req:1},
-    {k:'counselor', l:'Counselor'},
-    {k:'summary', l:'Purpose / key points', t:'area'},
-    {k:'plan', l:'Plan of action', t:'area'},
-    {k:'followUp', l:'Follow-up date', t:'date'},
-    {k:'signed', l:'DA 4856 signed', t:'select', o:['Yes','No','Refused']}
+    {k:'lastCounsel', l:'Counseled on', t:'date', req:1},
+    {k:'nextCounsel', l:'Next counseling due', t:'date'}
   ];
 }
-function viewCounselForm(id, presetSid){
-  const c = id ? db.counselings.find(x => x.id === id) : {sid: presetSid || '', date: iso(today()), type:'Monthly', counselor: db.settings.counselor || ''};
-  if (!c) return notFound();
+function viewCounselForm(presetSid){
+  const cd = +db.settings.counselDays || 30, nx = new Date(); nx.setDate(nx.getDate() + cd);
+  const c = {sid: presetSid || '', lastCounsel: iso(today()), nextCounsel: iso(nx)};
   const backTo = presetSid ? '#/soldier/' + presetSid : '#/counsel';
-  const body = `<form data-form="counsel" data-id="${id || ''}" data-back="${backTo}">${formBody(counselFields(), c)}
-    <button class="btn pri block" type="submit">Save</button>
-    ${id ? `<button class="btn danger block" type="button" data-act="delCounsel" data-id="${id}">Delete counseling</button>` : ''}</form>`;
-  return {title: id ? 'Counseling' : 'New Counseling', back: backTo, body};
+  const body = `<form data-form="counsel" data-back="${backTo}">${formBody(counselFields(), c)}
+    <p class="note">Leave the next date as it is to counsel again in ${cd} days, or pick a different date.</p>
+    <button class="btn pri block" type="submit">Save</button></form>`;
+  return {title:'Counseling', back: backTo, body};
 }
-
 function byDue(a,b){ return (a.due || '9999').localeCompare(b.due || '9999'); }
 function taskRow(t){
   const s = t.sid ? getS(t.sid) : null;
@@ -578,7 +576,6 @@ window.onCloudChange = () => {
 const ME_SECTIONS = [
   {id:'personal', title:'Personal', fields:[
     {k:'dob', l:'Date of birth', t:'date'},
-    {k:'blood', l:'Blood type', t:'select', o:['A+','A-','B+','B-','AB+','AB-','O+','O-']},
     {k:'address', l:'Home address', t:'area'}]},
   {id:'contacts', title:'Emergency contacts', special:true},
   {id:'family', title:'Family', fields:[
@@ -609,13 +606,8 @@ const ME_SECTIONS = [
     {k:'weapon', l:'Qualification', t:'select', o:['Expert','Sharpshooter','Marksman','Unqualified']},
     {k:'weaponScore', l:'Score', t:'number'},
     {k:'qualDate', l:'Qualification date', t:'date'}]},
-  {id:'medical', title:'Medical readiness', fields:[
-    {k:'profile', l:'Physical profile', t:'select', o:['None','Temporary','Permanent']},
-    {k:'profileNote', l:'Profile limits (short)', ph:'e.g. no running'},
-    {k:'profileExp', l:'Profile expires', t:'date'},
-    {k:'medpros', l:'MEDPROS', t:'select', o:['Green','Amber','Red']},
-    {k:'dental', l:'Dental class', t:'select', o:['1','2','3','4']},
-    {k:'pha', l:'Last health assessment (PHA)', t:'date'}]},
+  {id:'medical', title:'Health assessment', fields:[
+    {k:'pha', l:'Last health assessment (PHA) date', t:'date'}]},
   {id:'career', title:'Education, awards & goals', fields:[
     {k:'schools', l:'Military schools & courses', t:'area'},
     {k:'civEd', l:'Civilian education', t:'area'},
@@ -688,9 +680,7 @@ function meAlerts(){
   if (!m.qualDate) out.push({lvl:'amber', t:'Weapon qualification', sub:'No qualification recorded', go:go('fitness')});
   else { const d = daysSince(m.qualDate); if (d > 365) out.push({lvl:'red', t:'Weapon qualification', sub:`Last qualified ${d} days ago`, go:go('fitness')}); }
   if (m.bodyComp === 'Fail') out.push({lvl:'red', t:'Body composition', sub:'Marked as failed', go:go('fitness')});
-  if (m.profile && m.profile !== 'None' && m.profileExp) { const d = daysUntil(m.profileExp); if (d < 0) out.push({lvl:'red', t:'Physical profile', sub:`Expired ${mil(m.profileExp)}`, go:go('medical')}); else if (d <= 30) out.push({lvl:'amber', t:'Physical profile', sub:`Expires in ${d} days`, go:go('medical')}); }
   if (m.pha) { const d = daysSince(m.pha); if (d > 365) out.push({lvl:'amber', t:'Health assessment (PHA)', sub:`Last one was ${d} days ago`, go:go('medical')}); }
-  if (m.medpros === 'Red') out.push({lvl:'red', t:'MEDPROS', sub:'Status is red', go:go('medical')});
   if (m.dob) { const d = nextBday(m.dob); if (d <= 7) out.push({lvl:'blue', t:'Birthday', sub: d === 0 ? 'Today!' : `In ${d} days`, go:go('personal')}); }
   const order = {red:0, amber:1, blue:2};
   return out.sort((a,b) => order[a.lvl] - order[b.lvl]);
@@ -813,7 +803,7 @@ function viewMore(){
       <button class="btn block" data-act="importData">Restore from backup</button></div>`;
   body += `<h2>OPSEC / PII</h2><div class="card note">Do <b>not</b> store SSNs, DoD ID numbers, medical diagnoses, or any classified or CUI information. Keep entries to what a leader's book needs. Lock your phone with a passcode or Face ID.</div>`;
   body += `<h2>Danger zone</h2><button class="btn danger block" data-act="eraseAll" style="margin-top:0">Erase all data</button>`;
-  body += `<p class="note" style="text-align:center;margin-top:24px">The Green Book · ${db.soldiers.length} soldiers · ${db.counselings.length} counselings</p>`;
+  body += `<p class="note" style="text-align:center;margin-top:24px">The Green Book · ${db.soldiers.length} soldiers</p>`;
   return {title:'More', body};
 }
 
@@ -849,7 +839,7 @@ function render(scroll){
   switch (a) {
     case 'roster': v = viewRoster(); break;
     case 'soldier': v = b === 'new' ? viewSoldierForm(null) : c === 'edit' ? viewSoldierForm(b) : viewSoldier(b); break;
-    case 'counsel': v = b === 'new' ? viewCounselForm(null, c) : b ? viewCounselForm(b) : viewCounselList(); break;
+    case 'counsel': v = b === 'new' ? viewCounselForm(c) : viewCounselList(); break;
     case 'tasks': v = viewTasks(); break;
     case 'perstat': v = viewPerstat(); break;
     case 'more': v = viewMore(); break;
@@ -903,26 +893,21 @@ const acts = {
     const s = [
       mk({rank:'SSG', last:'Rivera', first:'Marcus', position:'Squad Leader', squad:'1st SQD', mos:'11B', dob:d(-11000), ets:d(400), acft:512, acftDate:d(-40), weapon:'Expert', qualDate:d(-90), bodyComp:'Pass', phone:'555-0101'}),
       mk({rank:'SGT', last:'Chen', first:'Alyssa', position:'Team Leader', squad:'1st SQD', mos:'11B', dob:(() => { const t = new Date(Date.now() + 5 * DAY); t.setFullYear(t.getFullYear() - 24); return iso(t); })(), ets:d(75), acft:468, acftDate:d(-200), weapon:'Sharpshooter', qualDate:d(-120)}),
-      mk({rank:'SPC', last:'Okafor', first:'David', position:'Automatic Rifleman', squad:'1st SQD', mos:'11B', status:'Leave', acft:430, acftDate:d(-30), weapon:'Marksman', qualDate:d(-400), profile:'Temporary', profileExp:d(6)}),
+      mk({rank:'SPC', last:'Okafor', first:'David', position:'Automatic Rifleman', squad:'1st SQD', mos:'11B', status:'Leave', acft:430, acftDate:d(-30), weapon:'Marksman', qualDate:d(-400)}),
       mk({rank:'PFC', last:'Lindqvist', first:'Emma', position:'Rifleman', squad:'2nd SQD', mos:'11B'})
     ];
     db.soldiers.push(...s);
-    db.counselings.push({id:uid(), sid:s[0].id, type:'Monthly', date:d(-20), summary:'Squad performance during field exercise.', followUp:d(10)},
-                        {id:uid(), sid:s[1].id, type:'Monthly', date:d(-45), summary:'Prep for promotion board.'});
+    s[0].lastCounsel = d(-20); s[0].nextCounsel = d(10);
+    s[1].lastCounsel = d(-45); s[1].nextCounsel = d(-15);
     db.tasks.push({id:uid(), title:'Turn in sensitive items inventory', due:d(2)}, {id:uid(), title:'Schedule AFT retest', due:d(-1), sid:s[1].id});
     save(); render(); toast('Sample data loaded');
   },
   delSoldier(el){
     const s = getS(el.dataset.id);
-    if (!confirm(`Remove ${nm(s)} and all of their counselings?`)) return;
+    if (!confirm(`Remove ${nm(s)} from your roster?`)) return;
     db.soldiers = db.soldiers.filter(x => x.id !== s.id);
-    db.counselings = db.counselings.filter(c => c.sid !== s.id);
     db.tasks.forEach(t => { if (t.sid === s.id) t.sid = ''; });
     save(); location.replace('#/roster'); toast('Soldier removed');
-  },
-  delCounsel(el){
-    if (!confirm('Delete this counseling?')) return;
-    db.counselings = db.counselings.filter(c => c.id !== el.dataset.id); save(); goBack('#/counsel'); toast('Deleted');
   },
   stop(el, e){ e.stopPropagation(); },
   delContact(el){
@@ -1001,10 +986,10 @@ const forms = {
     else { const s = Object.assign({id: uid()}, o, {status: o.status || 'Present'}); db.soldiers.push(s); save(); location.replace('#/soldier/' + s.id); toast('Soldier added'); }
   },
   counsel(f, o){
-    if (!o.sid || !o.date) return toast('Soldier and date are required');
-    const id = f.dataset.id;
-    if (id) Object.assign(db.counselings.find(c => c.id === id), o);
-    else db.counselings.push(Object.assign({id: uid()}, o));
+    const s = getS(o.sid);
+    if (!s || !o.lastCounsel) return toast('Soldier and date are required');
+    s.lastCounsel = o.lastCounsel;
+    s.nextCounsel = o.nextCounsel || '';   // blank means: last counseling plus the default days
     save(); goBack(f.dataset.back || '#/counsel'); toast('Counseling saved');
   },
   task(f, o){
