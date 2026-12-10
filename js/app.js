@@ -380,6 +380,7 @@ function accountSummary(){
   if (s.access !== 'approved') return `UIC ${s.me.uic} · not in unit`;
   return `UIC ${s.me.uic}` + (s.platoon ? ' · ' + s.platoon.name : ' · pick a platoon');
 }
+const PLATOON_NAMES = ['Headquarters', '1st Platoon', '2nd Platoon', '3rd Platoon', '4th Platoon', 'Maintenance'];
 function viewAccount(){
   const C = window.Cloud, back = '#/more';
   if (!C) return {title:'Account & Unit', back, body: `<div style="margin-top:14px">${empty('Online features did not load. Check your connection and reopen the app.')}</div>`};
@@ -414,11 +415,12 @@ function viewAccount(){
     if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile UIC (<b>${esc(uic)}</b>) is different from the unit you are connected to (<b>${esc(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${esc(uic)}</button></div>`;
     body += `<h2>Unit <small>${esc(s.me.uic)}${C.isUnitLeader() ? ' · unit leadership' : ''}</small></h2>`;
     if (s.unit && !s.unit.verified) body += `<div class="card note a">Unit ${esc(s.me.uic)} is waiting for the app owner to verify it. Until then nobody else can join and platoons cannot be created.</div>`;
+    body += `<div class="list"><button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${s.people.length} in unit ${esc(s.me.uic)}</div></div><span class="chev">›</span></button></div>`;
     if (!s.platoon && s.unit && s.unit.verified) {
       if (!s.platoonsLoaded) body += empty('Loading platoons…');
       else body += s.platoons.length ? `<div class="list">${s.platoons.map(pl => `<div class="row"><div class="main"><b>${esc(pl.name)}</b><div class="sub">${esc(Object.values(pl.leaderInfo || {}).join(' · ') || 'No leaders listed')}</div></div><button class="btn pri" data-act="joinPlatoon" data-id="${pl.id}">Join</button></div>`).join('')}</div>` : empty('No platoons yet. Create the first one below.');
       body += `<h2>Create a platoon</h2><form data-form="platoon" class="card form">
-        ${field({k:'name', l:'Platoon name', req:1, ph:'e.g. 1st Platoon'}, '')}
+        ${field({k:'name', l:'Platoon name', t:'select', req:1, o:PLATOON_NAMES.filter(n => !s.platoons.some(pl => pl.name === n))}, '')}
         ${field({k:'title', l:'Your role', t:'select', o:['Platoon Sergeant','Platoon Leader','Other leader']}, 'Platoon Sergeant')}
         <p class="note">You become a leader of this platoon. Anyone who joins it will alert you, and their profile will appear on your roster.</p>
         <button class="btn pri block" type="submit">Create platoon</button></form>`;
@@ -739,7 +741,7 @@ function peopleSorted(){
 }
 function viewUnit(){
   const s = window.Cloud && Cloud.S;
-  if (!s || s.access !== 'approved') return {title:'Unit Directory', back:'#/more', body: `<div style="margin-top:14px">${empty('You need to be approved into a unit first.<br><br><button class="btn pri" data-go="#/account">Account &amp; Unit</button>')}</div>`};
+  if (!s || s.access !== 'approved') return {title:'Unit Directory', back:'#/account', body: `<div style="margin-top:14px">${empty('You need to be approved into a unit first.<br><br><button class="btn pri" data-go="#/account">Account &amp; Unit</button>')}</div>`};
   const ppl = peopleSorted(), groups = {};
   ppl.forEach(p => (groups[p.platoonName || 'No platoon yet'] = groups[p.platoonName || 'No platoon yet'] || []).push(p));
   let body = ppl.length > 6 ? `<input class="search" id="rq" type="search" placeholder="Search name, MOS, platoon…">` : '';
@@ -750,7 +752,7 @@ function viewUnit(){
     }).join('')}</div></div>`;
   }
   if (!ppl.length) body += `<div style="margin-top:14px">${empty('Nobody is listed yet.')}</div>`;
-  return {title:'Unit ' + s.me.uic, back:'#/more', body};
+  return {title:'Unit ' + s.me.uic, back:'#/account', body};
 }
 function viewPerson(uid){
   const p = (window.Cloud ? Cloud.S.people : []).find(x => x.uid === uid);
@@ -795,7 +797,6 @@ function viewMore(){
   body += `<h2>Profile</h2><div class="list">
       <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([db.me.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, rank and UIC')}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
-      <button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${esc(window.Cloud && Cloud.S.access === 'approved' ? Cloud.S.people.length + ' in unit ' + Cloud.S.me.uic : 'Join a unit to see it')}</div></div><span class="chev">›</span></button>
       ${window.Cloud && Cloud.isUnitLeader() ? `<button class="row" data-go="#/leadership"><div class="main"><b>Unit Leadership</b><div class="sub">${Cloud.S.requests.length ? Cloud.S.requests.length + ' waiting for approval' : 'Approve joiners, manage leaders'}</div></div>${Cloud.S.requests.length ? `<span class="pill r">${Cloud.S.requests.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
       ${window.Cloud && Cloud.S.isOwner ? `<button class="row" data-go="#/owner"><div class="main"><b>Owner: verify units</b><div class="sub">${Cloud.S.unverified.length ? Cloud.S.unverified.length + ' waiting' : 'No units waiting'}</div></div>${Cloud.S.unverified.length ? `<span class="pill r">${Cloud.S.unverified.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
       <button class="row" data-go="#/inbox"><div class="main"><b>Alerts</b><div class="sub">${esc(window.Cloud && Cloud.S.user ? (Cloud.unread() ? Cloud.unread() + ' new' : 'No new alerts') : 'Sign in to receive alerts')}</div></div>${window.Cloud && Cloud.unread() ? `<span class="pill r">${Cloud.unread()}</span>` : ''}<span class="chev">›</span></button>
