@@ -1,0 +1,123 @@
+rules_version = '2';
+
+// The Green Book: Firestore security rules (draft).
+//
+// What is stored online, and nothing else:
+//   users/{uid}                                  where you are (UIC + platoon id). Only you can read it.
+//   units/{uic}                                  the unit, and who created it (its administrator).
+//   units/{uic}/platoons/{pid}                   platoon name and its leaders (rank, name, position).
+//   units/{uic}/platoons/{pid}/members/{uid}     a soldier's shared profile: name, rank, position,
+//                                                MOS, phone, email, UIC, platoon. Visible only to that
+//                                                soldier and to the leaders of that platoon.
+//   units/{uic}/platoons/{pid}/alerts/{id}       "new soldier joined" alerts. Leaders only.
+//
+// Counselings, notes, tasks and readiness stay on the leader's phone and are never written here.
+// Each document only accepts the listed fields, so nothing else (SSN, DoD ID, medical) can be saved.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function validUic(uic) { return uic.matches('^[A-Z0-9]{6}$'); }
+    function str(v, max) { return v is string && v.size() <= max; }
+    function optStr(d, k, max) { return !(k in d) || str(d[k], max); }
+
+    function platoonPath(uic, pid) {
+      return /databases/$(database)/documents/units/$(uic)/platoons/$(pid);
+    }
+    function isLeader(uic, pid) {
+      return signedIn() && request.auth.uid in get(platoonPath(uic, pid)).data.leaders;
+    }
+
+    // ---- users/{uid}: private pointer to the unit and platoon you joined ----
+    match /users/{uid} {
+      allow read, delete: if isMe(uid);
+      allow create, update: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['uic', 'pid', 'updatedAt'])
+        && optStr(request.resource.data, 'uic', 6)
+        && optStr(request.resource.data, 'pid', 40);
+    }
+
+    // ---- units/{uic} ----
+    match /units/{uic} {
+      // Anyone signed in may look up a UIC (to join it). Listing every unit is not allowed.
+      allow get: if signedIn();
+      allow list: if false;
+      // The first person to enter a UIC creates the unit and becomes its administrator.
+      allow create: if signedIn() && validUic(uic)
+        && request.resource.data.keys().hasOnly(['admin', 'createdAt'])
+        && request.resource.data.admin == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+
+      // ---- platoons ----
+      match /platoons/{pid} {
+        // Anyone signed in who knows the UIC can see the platoon names and who leads them.
+        allow read: if signedIn();
+
+        // The first person to create a platoon is its leader.
+        allow create: if signedIn()
+          && existsAfter(/databases/$(database)/documents/units/$(uic))
+          && validPlatoon(request.resource.data)
+          && request.resource.data.leaders == [request.auth.uid]
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time;
+
+        // Only an existing leader can rename the platoon or add/remove leaders.
+        allow update: if isLeader(uic, pid)
+          && validPlatoon(request.resource.data)
+          && request.resource.data.createdBy == resource.data.createdBy
+          && request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if isLeader(uic, pid);
+
+        function validPlatoon(d) {
+          return d.keys().hasOnly(['name', 'leaders', 'leaderInfo', 'createdBy', 'createdAt'])
+            && str(d.name, 40) && d.name.size() > 0
+            && d.leaders is list && d.leaders.size() >= 1 && d.leaders.size() <= 10
+            && (!('leaderInfo' in d) || (d.leaderInfo is map && d.leaderInfo.size() <= 10));
+        }
+
+        // ---- members: the shared profile ----
+        match /members/{uid} {
+          // Only the soldier and the leaders of this platoon can see the profile.
+          allow read: if isMe(uid) || isLeader(uic, pid);
+
+          // A soldier writes only their own profile, only the allowed fields.
+          allow create, update: if isMe(uid)
+            && existsAfter(platoonPath(uic, pid))
+            && validMember(request.resource.data, uic, pid);
+
+          // The soldier can leave; a leader can remove someone who joined by mistake.
+          allow delete: if isMe(uid) || isLeader(uic, pid);
+
+          function validMember(d, uic, pid) {
+            return d.keys().hasOnly(['rank', 'first', 'last', 'position', 'mos', 'phone', 'email',
+                                     'uic', 'pid', 'joinedAt', 'updatedAt'])
+              && d.uic == uic && d.pid == pid
+              && str(d.last, 40) && d.last.size() > 0
+              && optStr(d, 'rank', 5) && optStr(d, 'first', 40)
+              && optStr(d, 'position', 60) && optStr(d, 'mos', 10)
+              && optStr(d, 'phone', 30) && optStr(d, 'email', 100)
+              && d.updatedAt == request.time;
+          }
+        }
+
+        // ---- alerts: "SPC Smith joined your platoon" ----
+        match /alerts/{aid} {
+          allow read, delete: if isLeader(uic, pid);
+          // Written by the soldier who joins, in the same batch as their member profile.
+          allow create: if signedIn()
+            && request.resource.data.keys().hasOnly(['type', 'uid', 'name', 'createdAt'])
+            && request.resource.data.type == 'joined'
+            && request.resource.data.uid == request.auth.uid
+            && str(request.resource.data.name, 90)
+            && request.resource.data.createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/units/$(uic)/platoons/$(pid)/members/$(request.auth.uid));
+          allow update: if false;
+        }
+      }
+    }
+  }
+}
