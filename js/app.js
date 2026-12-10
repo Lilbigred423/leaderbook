@@ -213,10 +213,8 @@ function btn(label, go, cls=''){ return `<button class="btn ${cls}" data-go="${g
 
 function viewHome(){
   const s = db.soldiers, present = s.filter(x => isPresent(x.status)).length;
-  const al = alerts();
   const tasks = db.tasks.filter(t => !t.done).sort(byDue).slice(0,5);
-  const C = window.Cloud, unread = C ? C.S.inbox.filter(i => !i.read) : [];
-  let body = unread.length ? `<h2>New in your unit <small>${unread.length}</small></h2><div class="list">${unread.slice(0,3).map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot blue"></span><div class="main"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>${unread.length > 3 ? `<button class="btn ghost" data-go="#/inbox">See all alerts</button>` : ''}` : '';
+  let body = '';
   body += `
     <div class="stats">
       <div class="stat" data-go="#/perstat"><b>${s.length}</b><span>Assigned</span></div>
@@ -227,11 +225,10 @@ function viewHome(){
       <button class="tile" data-go="#/roster"><b>Roster</b><span>${s.length} soldier${s.length === 1 ? '' : 's'}</span></button>
       <button class="tile" data-go="#/tasks"><b>Tasks</b><span>${db.tasks.filter(t => !t.done).length} open</span></button>
       <button class="tile" data-go="#/chain"><b>Chain of Command</b><span>${chainSorted().filter(c => c.name).length} of ${db.chain.length} filled in</span></button>
-      <button class="tile" data-go="#/counsel"><b>Counsel</b><span>${s.filter(x => { const n = counselNext(x); return n && daysUntil(n) <= 7; }).length} due soon</span></button><span>${esc(accountSummary())}</span></button>
-    </div>
-    <h2>Alerts <small>${al.length || ''}</small></h2>`;
-  if (!s.length) body += empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`);
-  else body += al.length ? `<div class="list">${al.map(alertRow).join('')}</div>` : empty('All clear. Nothing needs attention.');
+      <button class="tile" data-go="#/counsel"><b>Counsel</b><span>${s.filter(x => { const n = counselNext(x); return n && daysUntil(n) <= 7; }).length} due soon</span></button>
+      <button class="tile" data-go="#/account"><b>Unit</b><span>${esc(accountSummary())}</span></button>
+    </div>`;
+  if (!s.length) body += `<div style="margin-top:14px">${empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`)}</div>`;
   body += `<h2>Open tasks</h2>` + (tasks.length ? `<div class="list">${tasks.map(taskRow).join('')}</div>` : empty('No open tasks.'));
   return {title: db.profile.unit || 'The Green Book', right: btn('PERSTAT', '#/perstat'), body};
 }
@@ -539,8 +536,10 @@ function viewOwner(){
 }
 function viewInbox(){
   const C = window.Cloud, items = C ? C.S.inbox : [];
-  let body = items.length ? `<div style="margin-top:14px" class="list">${items.map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><div class="main" style="${i.read ? 'color:var(--mut)' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
-    : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in to receive alerts.')}</div>`;
+  const al = alerts();
+  let body = al.length ? `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRow).join('')}</div>` : '';
+  body += items.length ? `<h2>From your unit</h2><div class="list">${items.map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><div class="main" style="${i.read ? 'color:var(--mut)' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
+    : (al.length ? '' : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in to receive alerts.')}</div>`);
   return {title:'Alerts', body};
 }
 // Copy new platoon members' profiles into the leader's local roster (private leader data stays local).
