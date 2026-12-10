@@ -81,6 +81,22 @@ function normalize(d){
 }
 function load(){ try { return normalize(JSON.parse(localStorage.getItem(KEY) || '{}')); } catch(e){ return blank(); } }
 let db = load();
+function applyTheme(){
+  const light = db.settings.theme === 'light';
+  document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = light ? '#f4f2ea' : '#121510';
+}
+applyTheme();
+// Push notifications: when the setting is on and the browser allows it, a newly arrived alert also pops up as a notification.
+const popped = new Set(), openedAt = Date.now() - 5000;   // only alerts that arrive after the app opened pop up
+function popNewAlerts(){
+  const C = window.Cloud; if (!C || !C.S.user || !db.settings.push) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  C.S.inbox.filter(i => !i.read && (i.createdAtMs || 0) >= openedAt && !popped.has(i.id)).forEach(i => {
+    popped.add(i.id);
+    try { new Notification('The Green Book', { body: i.text }); } catch (e) { /* some mobile browsers only allow notifications from a service worker */ }
+  });
+}
 // Lets js/cloud.js read the profile. It sees nothing until the profile on this phone belongs to the signed-in account,
 // so a different person signing in on the same phone never publishes the previous person's details.
 const mineHere = () => !!(window.Cloud && Cloud.S.user && db.profile.uid === Cloud.S.user.uid);
@@ -294,7 +310,7 @@ function viewSoldierForm(id){
 function viewCounselList(){
   const rows = sortSoldiers(db.soldiers).map(s => ({s, next: counselNext(s)}))
     .sort((a, b) => (a.next || '0000').localeCompare(b.next || '0000'));
-  let body = `<p class="note" style="margin:14px 4px 0">Tap a soldier to record a counseling and set the next due date. Default is every ${+db.settings.counselDays || 30} days (change under More, then Settings).</p>`;
+  let body = `<p class="note" style="margin:14px 4px 0">Tap a soldier to record a counseling and set the next due date. Default is every ${+db.settings.counselDays || 30} days.</p>`;
   body += !db.soldiers.length ? empty('Add soldiers to the roster first.') : `<div class="list" style="margin-top:12px">${rows.map(({s, next}) => {
     const d = next ? daysUntil(next) : null, dot = d === null || d < 0 ? (d === null ? 'amber' : 'red') : d <= 7 ? 'amber' : 'green';
     return `<button class="row" data-go="#/counsel/new/${s.id}"><span class="dot ${dot}"></span><div class="main"><b>${esc(nm(s))}</b><div class="sub">Last: ${s.lastCounsel ? esc(mil(s.lastCounsel)) : 'never'} · Next: ${next ? esc(mil(next)) + (d < 0 ? ' (overdue)' : '') : 'not set'}</div></div><span class="chev">›</span></button>`;
@@ -565,6 +581,7 @@ function viewProfileSetup(){
 }
 
 window.onCloudChange = () => {
+  popNewAlerts();
   const g = isGated();
   if (g !== window.__wasGated) {
     window.__wasGated = g; gate.mode = 'in'; gate.email = ''; gate.busy = false;   // next visit to the gate starts at Sign in
@@ -794,16 +811,18 @@ function viewMore(){
     </div>`;
   body += `<h2>Notes <button class="btn" data-go="#/note/new">+ New</button></h2>`;
   body += notes.length ? `<div class="list">${notes.map(n => `<button class="row" data-go="#/note/${n.id}"><div class="main"><b>${esc(n.title || 'Untitled')}</b><div class="sub">${esc((n.body || '').slice(0,80))}</div></div><span class="chev">›</span></button>`).join('')}</div>` : empty('Meeting notes, training schedules, key info.');
-  body += `<form data-form="settings"><h2>Settings</h2><div class="card form">
-      ${field({k:'counselor', l:'Default counselor name', ph:'e.g. SSG Doe'}, db.settings.counselor || [db.profile.rank, db.profile.last].filter(Boolean).join(' '))}
-      ${field({k:'counselDays', l:'Counsel every (days)', t:'number'}, db.settings.counselDays)}
-      <button class="btn pri block" type="submit">Save settings</button></div></form>`;
-  body += `<h2>Backup</h2><div class="card">
+  const pushOn = !!db.settings.push && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  const light = db.settings.theme === 'light';
+  body += `<h2>Settings</h2><div class="card">
+      <div class="sw"><div class="main" style="flex:1"><b>Push notifications</b><div class="note" style="margin:2px 0 0">${pushOn ? 'On. New alerts pop up while the app is open.' : typeof Notification === 'undefined' ? 'Not supported on this browser.' : 'Off'}</div></div><button class="btn ${pushOn ? '' : 'pri'}" data-act="togglePush">${pushOn ? 'Turn off' : 'Turn on'}</button></div>
+      <p class="note" style="margin:10px 0 0">Alerts reach you while the app is open. Alerts while it is fully closed need an online sending service this free setup does not have yet. On iPhone, add the app to your Home Screen first.</p>
+      <div class="note" style="margin:16px 0 8px"><b>Background</b></div>
+      <div class="seg"><button class="btn ${light ? '' : 'on'}" data-act="setTheme" data-theme="dark">Dark</button><button class="btn ${light ? 'on' : ''}" data-act="setTheme" data-theme="light">Light</button></div>
+      <button class="btn danger block" data-act="deleteAccount" style="margin-top:18px">Delete account</button></div>`;  body += `<h2>Backup</h2><div class="card">
       <p class="note" style="margin-top:0">Your data lives <b>only on this phone</b>. Export a backup regularly and save it to Files or iCloud. If you clear Safari's website data, it is erased.</p>
       <button class="btn pri block" data-act="exportData">Export backup</button>
       <button class="btn block" data-act="importData">Restore from backup</button></div>`;
   body += `<h2>OPSEC / PII</h2><div class="card note">Do <b>not</b> store SSNs, DoD ID numbers, medical diagnoses, or any classified or CUI information. Keep entries to what a leader's book needs. Lock your phone with a passcode or Face ID.</div>`;
-  body += `<h2>Danger zone</h2><button class="btn danger block" data-act="eraseAll" style="margin-top:0">Erase all data</button>`;
   body += `<p class="note" style="text-align:center;margin-top:24px">The Green Book · ${db.soldiers.length} soldiers</p>`;
   return {title:'More', body};
 }
@@ -972,6 +991,20 @@ const acts = {
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   },
   importData(){ $('#importFile').click(); },
+  setTheme(el){ db.settings.theme = el.dataset.theme === 'light' ? 'light' : 'dark'; save(); applyTheme(); render(false); },
+  async togglePush(){
+    if (typeof Notification === 'undefined') return toast('This browser does not support notifications');
+    if (db.settings.push && Notification.permission === 'granted') { db.settings.push = false; save(); render(false); return toast('Push notifications off'); }
+    const p = await Notification.requestPermission();
+    db.settings.push = p === 'granted'; save(); render(false);
+    toast(p === 'granted' ? 'Push notifications on' : 'Permission was not given. Allow notifications in your browser settings.');
+  },
+  deleteAccount: cloudAct(async () => {
+    if (!confirm('Delete your account? This removes your profile and unit membership from The Green Book and cannot be undone.')) return;
+    if (!confirm('Last check. Your account, unit membership and this phone\'s leader\'s book data will be permanently deleted.')) return;
+    await Cloud.deleteAccount();
+    db = blank(); save(); location.hash = '#/home'; toast('Account deleted');
+  }),
   eraseAll(){
     if (!confirm('Erase ALL Green Book data on this phone? This cannot be undone. Export a backup first if you need one.')) return;
     if (!confirm('Are you sure? Everything will be deleted.')) return;
@@ -1059,11 +1092,6 @@ const forms = {
     if (id) Object.assign(db.chain.find(c => c.id === id), o);
     else db.chain.push(Object.assign({id: uid()}, o));
     save(); goBack('#/chain'); toast('Saved');
-  },
-  settings(f, o){
-    db.settings.counselor = o.counselor;
-    db.settings.counselDays = Math.max(1, parseInt(o.counselDays, 10) || 30);
-    save(); render(); toast('Settings saved');
   }
 };
 

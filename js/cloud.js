@@ -2,7 +2,7 @@
 // Loaded as a module AFTER js/app.js. It talks to app.js through window.Cloud and
 // window.onCloudChange. Only profile fields are shared online. Leader's book data stays on the phone.
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
-import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail }
+import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, deleteUser }
   from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, addDoc, onSnapshot, query, orderBy, limit, where, serverTimestamp, arrayUnion, arrayRemove, deleteField }
   from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
@@ -143,6 +143,16 @@ const Cloud = {
   signIn: (email, pw) => signInWithEmailAndPassword(auth, email, pw),
   resetPw: email => sendPasswordResetEmail(auth, email),
   signOut: () => signOut(auth),
+  // Permanently delete this account and the online records tied to it (profile, unit membership, platoon copies, alerts).
+  async deleteAccount(){
+    const u = auth.currentUser; if (!u) throw new Error('Sign in first.');
+    if (S.isOwner) throw new Error('You are the app owner. Point config/owner in the Firebase console at another account before deleting this one.');
+    const last = Date.parse(u.metadata.lastSignInTime || '') || 0;
+    if (Date.now() - last > 4 * 60e3) throw new Error('For security, sign out, sign back in, then delete your account right away.');
+    await Cloud.leaveUnit();
+    try { const items = await getDocs(collection(fs, 'inbox', me(), 'items')); for (const d of items.docs) await deleteDoc(d.ref); } catch (e) {}
+    await deleteUser(u);
+  },
 
   // Connect the profile to its UIC. The first person to use a UIC becomes its administrator.
   // Ask to join a unit. A brand-new UIC is created unverified and waits for the app owner.
