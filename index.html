@@ -6,9 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Leader Book">
+<meta name="apple-mobile-web-app-title" content="The Green Book">
 <meta name="theme-color" content="#121510">
-<title>Leader Book</title>
+<title>The Green Book</title>
 <link rel="apple-touch-icon" id="touchIcon">
 <style>
 :root{--bg:#121510;--card:#1d2219;--card2:#262c21;--line:#323a2b;--tx:#ebe8dc;--mut:#9c9d8a;--acc:#c8b27a;--red:#e0705c;--amb:#e3aa4c;--grn:#86b56f;--blu:#7aa7c7}
@@ -264,7 +264,7 @@ function viewHome(){
   if (!s.length) body += empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`);
   else body += al.length ? `<div class="list">${al.map(alertRow).join('')}</div>` : empty('All clear. Nothing needs attention.');
   body += `<h2>Open tasks</h2>` + (tasks.length ? `<div class="list">${tasks.map(taskRow).join('')}</div>` : empty('No open tasks.'));
-  return {title: db.profile.unit || 'Leader Book', right: btn('PERSTAT', '#/perstat'), body};
+  return {title: db.profile.unit || 'The Green Book', right: btn('PERSTAT', '#/perstat'), body};
 }
 
 function viewRoster(){
@@ -474,7 +474,7 @@ function viewMore(){
       <button class="btn block" data-act="importData">Restore from backup</button></div>`;
   body += `<h2>OPSEC / PII</h2><div class="card note">Do <b>not</b> store SSNs, DoD ID numbers, medical diagnoses, or any classified or CUI information. Keep entries to what a leader's book needs. Lock your phone with a passcode or Face ID.</div>`;
   body += `<h2>Danger zone</h2><button class="btn danger block" data-act="eraseAll" style="margin-top:0">Erase all data</button>`;
-  body += `<p class="note" style="text-align:center;margin-top:24px">Leader Book · ${db.soldiers.length} soldiers · ${db.counselings.length} counselings</p>`;
+  body += `<p class="note" style="text-align:center;margin-top:24px">The Green Book · ${db.soldiers.length} soldiers · ${db.counselings.length} counselings</p>`;
   return {title:'More', body};
 }
 
@@ -513,7 +513,7 @@ function render(scroll){
   document.querySelectorAll('nav.tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === tab));
   $('#hdr').innerHTML = (v.back ? `<button class="btn ghost" data-back="${v.back}" style="font-size:17px">‹ Back</button>` : '') + `<h1>${esc(v.title)}</h1>` + (v.right || '');
   $('#view').innerHTML = v.body;
-  document.title = v.title + ' · Leader Book';
+  document.title = v.title + ' · The Green Book';
   if (scroll) window.scrollTo(0, 0);
 }
 function goBack(def){
@@ -569,7 +569,7 @@ const acts = {
   },
   async exportData(){
     const json = JSON.stringify({app:'leaderbook', v:1, exported:new Date().toISOString(), data:db}, null, 2);
-    const name = `leaderbook-backup-${iso(new Date())}.json`;
+    const name = `greenbook-backup-${iso(new Date())}.json`;
     const file = new File([json], name, {type:'application/json'});
     if (navigator.canShare && navigator.canShare({files:[file]})) {
       try { await navigator.share({files:[file], title:name}); return; } catch (e) { if (e.name === 'AbortError') return; }
@@ -579,7 +579,7 @@ const acts = {
   },
   importData(){ $('#importFile').click(); },
   eraseAll(){
-    if (!confirm('Erase ALL Leader Book data on this phone? This cannot be undone. Export a backup first if you need one.')) return;
+    if (!confirm('Erase ALL Green Book data on this phone? This cannot be undone. Export a backup first if you need one.')) return;
     if (!confirm('Are you sure? Everything will be deleted.')) return;
     db = blank(); save(); location.replace('#/home'); render(); toast('All data erased');
   }
@@ -653,7 +653,7 @@ document.addEventListener('change', e => {
         if (!Array.isArray(d.soldiers)) throw new Error('bad');
         if (!confirm(`Restore backup with ${d.soldiers.length} soldiers? This replaces everything currently on this phone.`)) return;
         db = normalize(d); save(); location.replace('#/home'); render(); toast('Backup restored');
-      } catch (err) { alert('That file is not a valid Leader Book backup.'); }
+      } catch (err) { alert('That file is not a valid Green Book backup.'); }
       el.value = '';
     };
     r.readAsText(el.files[0]);
@@ -672,10 +672,10 @@ document.addEventListener('input', e => {
 // ---------- home-screen icon ----------
 (function(){
   const c = document.createElement('canvas'); c.width = c.height = 180; const x = c.getContext('2d');
-  x.fillStyle = '#2b3322'; x.fillRect(0,0,180,180);
+  x.fillStyle = '#2f3a24'; x.fillRect(0,0,180,180);
   x.strokeStyle = '#c8b27a'; x.lineWidth = 10; x.lineJoin = 'round';
   [[52,0],[74,0]].forEach(([y]) => { x.beginPath(); x.moveTo(42,y+20); x.lineTo(90,y-8); x.lineTo(138,y+20); x.stroke(); });
-  x.fillStyle = '#c8b27a'; x.font = 'bold 54px -apple-system, Helvetica, Arial'; x.textAlign = 'center'; x.fillText('LB', 90, 150);
+  x.fillStyle = '#c8b27a'; x.font = 'bold 54px -apple-system, Helvetica, Arial'; x.textAlign = 'center'; x.fillText('GB', 90, 150);
   $('#touchIcon').href = c.toDataURL('image/png');
 })();
 
