@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function userDoc(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function platoonDoc(uic, pid) { return /databases/$(database)/documents/units/$(uic)/platoons/$(pid); }
+
+    // True when the signed-in user has connected their profile to this UIC.
+    function isMember(uic) {
+      return signedIn()
+        && exists(userDoc(request.auth.uid))
+        && get(userDoc(request.auth.uid)).data.uic == uic;
+    }
+    function isLeader(uic, pid) {
+      return signedIn() && request.auth.uid in get(platoonDoc(uic, pid)).data.leaders;
+    }
+
+    // Private account record. Only the owner can read or change it.
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // A unit exists once someone enters its UIC. The creator is its administrator.
+    match /units/{uic} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.adminUid == request.auth.uid;
+      allow update, delete: if signedIn() && resource.data.adminUid == request.auth.uid;
+
+      match /platoons/{pid} {
+        allow read: if isMember(uic);
+        // Whoever creates a platoon becomes its first leader.
+        allow create: if isMember(uic) && request.resource.data.leaders == [request.auth.uid];
+        allow update: if isMember(uic) && request.auth.uid in resource.data.leaders;
+        allow delete: if isMember(uic) && (
+          request.auth.uid in resource.data.leaders
+          || get(/databases/$(database)/documents/units/$(uic)).data.adminUid == request.auth.uid);
+
+        // Shared profile copies. Visible only to the owner and the platoon's leaders.
+        match /members/{uid} {
+          allow read: if signedIn() && (request.auth.uid == uid || isLeader(uic, pid));
+          allow create, update: if isMember(uic) && request.auth.uid == uid;
+          allow delete: if signedIn() && (request.auth.uid == uid || isLeader(uic, pid));
+        }
+      }
+    }
+
+    // Alerts. Anyone signed in can send one; only the owner can read or clear it.
+    match /inbox/{uid}/items/{id} {
+      allow create: if signedIn() && request.resource.data.fromUid == request.auth.uid;
+      allow read, update, delete: if signedIn() && request.auth.uid == uid;
+    }
+  }
+}
