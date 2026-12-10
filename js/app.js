@@ -146,6 +146,10 @@ function syncDate(grp){
 function field(f, v){
   const id = 'f_' + f.k; let input;
   if (f.t === 'date') return dateField(f, v);
+  if (f.t === 'unit') {   // the official Utah National Guard unit list (js/units.js), grouped by brigade, group or wing
+    const opts = (window.UNIT_GROUPS || []).map(g => `<optgroup label="${esc(g.name)}">${g.units.map(u => { const uid_ = g.k + '-' + u[0]; return `<option value="${esc(uid_)}" ${uid_ === v ? 'selected' : ''}>${esc(u[1])}</option>`; }).join('')}</optgroup>`).join('');
+    return `<label class="fld"><span>${esc(f.l)}</span><select name="${f.k}" id="${id}" ${f.req ? 'required' : ''}><option value="">Select your unit…</option>${opts}</select></label>`;
+  }
   if (f.t === 'select') {
     const opts = [{v:'',l:'—'}, ...f.o.map(o => typeof o === 'string' ? {v:o,l:o} : o)];
     input = `<select name="${f.k}" id="${id}" ${f.req?'required':''}>${opts.map(o => `<option value="${esc(o.v)}" ${o.v === (v ?? '') ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select>`;
@@ -343,7 +347,7 @@ function perstatText(){
   const s = sortSoldiers(db.soldiers), by = {};
   s.forEach(x => { const st = x.status || 'Present'; (by[st] = by[st] || []).push(x); });
   const pdy = s.filter(x => isPresent(x.status)).length;
-  let t = `PERSTAT${db.profile.unit ? ' – ' + db.profile.unit : ''}${db.profile.uic ? ' (' + db.profile.uic + ')' : ''}\n${milNow()}\nAssigned: ${s.length}\nPresent: ${pdy}\n`;
+  let t = `PERSTAT${db.profile.uic ? ' – ' + unitName(db.profile.uic) : (db.profile.unit ? ' – ' + db.profile.unit : '')}\n${milNow()}\nAssigned: ${s.length}\nPresent: ${pdy}\n`;
   for (const st of STATUSES) if (by[st] && !PRESENT.includes(st)) t += `${st}: ${by[st].length} (${by[st].map(nm).join(', ')})\n`;
   return t.trim();
 }
@@ -358,13 +362,12 @@ const PROFILE_FIELDS = [
   {k:'milEmail', l:'Military email', t:'email', req:1, ph:'name@army.mil', ac:'email'},
   {k:'email', l:'Civilian email', t:'email', req:1, ac:'email'},
   {sec:'Your unit'},
-  {k:'unit', l:'Unit / platoon name', ph:'e.g. 1st PLT, B Co, 2-5 IN'},
-  {k:'uic', l:'UIC', ph:'6 characters, e.g. WABC12'}
+  // Internally the unit id is stored in "uic" (older versions used a typed UIC). It now holds an id from the official unit list.
+  {k:'uic', l:'Your unit', t:'unit', req:1}
 ];
-const UIC_RE = /^[A-Z0-9]{6}$/;
 function viewProfile(){
   const body = `<form data-form="profile">${formBody(PROFILE_FIELDS, db.profile)}
-    <div class="card note" style="margin-top:14px">Your UIC (Unit Identification Code) identifies your unit. Everyone who enters the same UIC can see your name, rank, MOS, phone and emails in the Unit Directory. Your leader's book stays on this phone.</div>
+    <div class="card note" style="margin-top:14px">Pick your unit from the list, which comes from the Utah National Guard's official units page. Once a leader of your unit approves you, everyone in the unit can see your name, rank, MOS, phone and emails in the Unit Directory. Your leader's book stays on this phone.</div>
     <button class="btn pri block" type="submit">Save profile</button></form>`;
   return {title:'My Profile', back:'#/more', body};
 }
@@ -374,9 +377,9 @@ function accountSummary(){
   const C = window.Cloud; if (!C) return 'Online features unavailable';
   const s = C.S; if (!s.ready) return 'Connecting…'; if (!s.user) return 'Not signed in';
   if (!s.me || !s.me.uic) return 'Signed in · not connected to a unit';
-  if (s.access === 'pending') return `UIC ${s.me.uic} · waiting for approval`;
-  if (s.access !== 'approved') return `UIC ${s.me.uic} · not in unit`;
-  return `UIC ${s.me.uic}` + (s.platoon ? ' · ' + s.platoon.name : ' · pick a platoon');
+  if (s.access === 'pending') return `${unitName(s.me.uic)} · waiting for approval`;
+  if (s.access !== 'approved') return `${unitName(s.me.uic)} · not in unit`;
+  return `${unitName(s.me.uic)}` + (s.platoon ? ' · ' + s.platoon.name : ' · pick a platoon');
 }
 const PLATOON_NAMES = ['Headquarters', '1st Platoon', '2nd Platoon', '3rd Platoon', '4th Platoon', 'Maintenance'];
 function viewAccount(){
@@ -398,22 +401,23 @@ function viewAccount(){
   if (s.error) body += `<div class="card note r" style="margin-top:14px">${esc(s.error)}</div>`;
   if (s.notice) body += `<div class="card note a" style="margin-top:14px">${esc(s.notice)}</div>`;
   body += `<div class="card" style="margin-top:14px"><b>${esc(s.user.email)}</b><div class="note">Signed in</div></div>`;
-  const uic = (p.uic || '').toUpperCase();
+  const uic = unitById(p.uic) ? p.uic : '';   // the unit chosen in the profile (an id from the official list)
+  const un = id => esc(unitName(id));
   if (!s.me || !s.me.uic) {
     body += `<h2>Connect to your unit</h2><div class="card">`;
-    if (!p.last || !uic) body += `<p class="note" style="margin-top:0">First add your name and UIC to your profile.</p><button class="btn pri block" data-go="#/profile">Open My Profile</button>`;
-    else body += `<p class="note" style="margin-top:0">Your profile says <b>${esc(nm(p))}</b>, UIC <b>${esc(uic)}</b>. This sends a join request to the unit's leadership. Once approved, everyone in the unit can see your basic profile. If nobody has used this UIC yet, you start the unit, and the app owner verifies it first.</p><button class="btn pri block" data-act="joinUnit">Request to join ${esc(uic)}</button>`;
+    if (!p.last || !uic) body += `<p class="note" style="margin-top:0">First choose your unit in your profile.</p><button class="btn pri block" data-go="#/profile">Open My Profile</button>`;
+    else body += `<p class="note" style="margin-top:0">Your profile says <b>${esc(nm(p))}</b>, unit <b>${un(uic)}</b>. This sends a join request to the unit's leadership. Once approved, everyone in the unit can see your basic profile. If nobody has joined this unit yet, you start it, and the app owner verifies it first.</p><button class="btn pri block" data-act="joinUnit">Request to join</button>`;
     body += `</div>`;
   } else if (s.access !== 'approved') {
-    if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile UIC (<b>${esc(uic)}</b>) is different from the unit you asked to join (<b>${esc(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${esc(uic)}</button></div>`;
-    if (s.access === 'pending') body += `<h2>Waiting for approval <small>${esc(s.me.uic)}</small></h2><div class="card"><p class="note" style="margin-top:0">Your request was sent to the leaders of unit <b>${esc(s.me.uic)}</b>. This screen updates when one of them approves you. Nothing in the unit is visible until then.</p></div>`;
-    else body += `<h2>Not in unit <small>${esc(s.me.uic)}</small></h2><div class="card"><p class="note" style="margin-top:0">You are not in unit <b>${esc(s.me.uic)}</b>. You may have been removed, or the request was not approved. Check the UIC with your leaders.</p><button class="btn pri block" data-act="joinUnit">Request again</button></div>`;
+    if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile unit (<b>${un(uic)}</b>) is different from the unit you asked to join (<b>${un(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${un(uic)}</button></div>`;
+    if (s.access === 'pending') body += `<h2>Waiting for approval</h2><div class="card"><p class="note" style="margin-top:0">Your request was sent to the leaders of <b>${un(s.me.uic)}</b>. This screen updates when one of them approves you. Nothing in the unit is visible until then.</p></div>`;
+    else body += `<h2>Not in unit</h2><div class="card"><p class="note" style="margin-top:0">You are not in <b>${un(s.me.uic)}</b>. You may have been removed, or the request was not approved. Check your unit with your leaders.</p><button class="btn pri block" data-act="joinUnit">Request again</button></div>`;
     body += `<button class="btn danger block" data-act="leaveUnit" style="margin-top:22px">${s.access === 'pending' ? 'Cancel request' : 'Clear unit'}</button>`;
   } else {
-    if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile UIC (<b>${esc(uic)}</b>) is different from the unit you are connected to (<b>${esc(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${esc(uic)}</button></div>`;
-    body += `<h2>Unit <small>${esc(s.me.uic)}${C.isUnitLeader() ? ' · unit leadership' : ''}</small></h2>`;
-    if (s.unit && !s.unit.verified) body += `<div class="card note a">Unit ${esc(s.me.uic)} is waiting for the app owner to verify it. Until then nobody else can join and platoons cannot be created.</div>`;
-    body += `<div class="list"><button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${s.people.length} in unit ${esc(s.me.uic)}</div></div><span class="chev">›</span></button></div>`;
+    if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile unit (<b>${un(uic)}</b>) is different from the unit you are connected to (<b>${un(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${un(uic)}</button></div>`;
+    body += `<h2>Your unit${C.isUnitLeader() ? ' <small>unit leadership</small>' : ''}</h2><div class="card"><b>${un(s.me.uic)}</b></div>`;
+    if (s.unit && !s.unit.verified) body += `<div class="card note a">This unit is waiting for the app owner to verify it. Until then nobody else can join and platoons cannot be created.</div>`;
+    body += `<div class="list"><button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${s.people.length} in this unit</div></div><span class="chev">›</span></button></div>`;
     if (!s.platoon && s.unit && s.unit.verified) {
       if (!s.platoonsLoaded) body += empty('Loading platoons…');
       else body += s.platoons.length ? `<div class="list">${s.platoons.map(pl => `<div class="row"><div class="main"><b>${esc(pl.name)}</b><div class="sub">${esc(Object.values(pl.leaderInfo || {}).join(' · ') || 'No leaders listed')}</div></div><button class="btn pri" data-act="joinPlatoon" data-id="${pl.id}">Join</button></div>`).join('')}</div>` : empty('No platoons yet. Create the first one below.');
@@ -428,7 +432,7 @@ function viewAccount(){
         <p class="note">${lead ? 'You are a leader here. New members alert you and appear on your Roster automatically.' : 'The platoon leaders were alerted when you joined.'}</p></div>`;
       if (lead) {
         const others = s.members.filter(m => m.uid !== s.user.uid);
-        body += `<h2>Members <small>${others.length}</small></h2>` + (others.length ? `<div class="list">${others.map(m => `<div class="row"><div class="main"><b>${esc(nm(m))}${m.first ? ', ' + esc(m.first) : ''}</b><div class="sub">${esc(m.position || '')}${pl.leaders.includes(m.uid) ? ' · leader' : ''}</div></div>${pl.leaders.includes(m.uid) ? '' : `<button class="btn" data-act="makeLeader" data-id="${m.uid}">Make leader</button>`}<button class="btn danger" data-act="removeMember" data-id="${m.uid}">Remove</button></div>`).join('')}</div>` : empty('Nobody else has joined yet. Share your UIC with your soldiers.'));
+        body += `<h2>Members <small>${others.length}</small></h2>` + (others.length ? `<div class="list">${others.map(m => `<div class="row"><div class="main"><b>${esc(nm(m))}${m.first ? ', ' + esc(m.first) : ''}</b><div class="sub">${esc(m.position || '')}${pl.leaders.includes(m.uid) ? ' · leader' : ''}</div></div>${pl.leaders.includes(m.uid) ? '' : `<button class="btn" data-act="makeLeader" data-id="${m.uid}">Make leader</button>`}<button class="btn danger" data-act="removeMember" data-id="${m.uid}">Remove</button></div>`).join('')}</div>` : empty('Nobody else has joined yet. Tell your soldiers to pick this unit and platoon.'));
       }
       body += `<button class="btn block" data-act="leavePlatoon">Leave platoon</button>`;
       if (lead) body += `<button class="btn danger block" data-act="deletePlatoon">Delete platoon</button>`;
@@ -460,7 +464,7 @@ function viewOwner(){
   const C = window.Cloud, s = C && C.S;
   if (!s || !s.isOwner) return {title:'Owner', back:'#/more', body: `<div style="margin-top:14px">${empty('Not available.')}</div>`};
   const body = `<p class="note" style="margin:14px 4px 0">A new unit is verified once. Confirm with someone you know in that unit that the person who created it really belongs there, then verify it.</p>
-    <h2>Units waiting <small>${s.unverified.length}</small></h2>` + (s.unverified.length ? `<div class="list">${s.unverified.map(u => `<div class="row"><div class="main"><b>${esc(u.uic)}</b><div class="sub">${esc(Object.values(u.leaderInfo || {}).join(' · ') || 'Unknown')}</div></div><button class="btn pri" data-act="verifyUnit" data-id="${esc(u.uic)}">Verify</button><button class="btn danger" data-act="rejectUnit" data-id="${esc(u.uic)}">Reject</button></div>`).join('')}</div>` : empty('No units are waiting.'));
+    <h2>Units waiting <small>${s.unverified.length}</small></h2>` + (s.unverified.length ? `<div class="list">${s.unverified.map(u => `<div class="row"><div class="main"><b>${esc(unitName(u.uic))}</b><div class="sub">${esc(unitById(u.uic) ? unitById(u.uic).group + ' · ' : '')}Started by ${esc(Object.values(u.leaderInfo || {}).join(' · ') || 'unknown')}</div></div><button class="btn pri" data-act="verifyUnit" data-id="${esc(u.uic)}">Verify</button><button class="btn danger" data-act="rejectUnit" data-id="${esc(u.uic)}">Reject</button></div>`).join('')}</div>` : empty('No units are waiting.'));
   return {title:'Owner', back:'#/more', body};
 }
 function viewInbox(){
@@ -537,8 +541,8 @@ async function gateSubmit(o){
 setTimeout(() => { if (!window.Cloud) render(false); }, 8500);
 
 // ---------- required profile setup: new accounts fill in the basics before anything else ----------
-const REQUIRED = ['rank','first','last','mos','phone','milEmail','email'];
-function profileComplete(){ return REQUIRED.every(k => String(db.profile[k] || '').trim()); }
+const REQUIRED = ['rank','first','last','mos','phone','milEmail','email','uic'];
+function profileComplete(){ return REQUIRED.every(k => String(db.profile[k] || '').trim()) && !!unitById(db.profile.uic); }
 // A profile on this phone belongs to the account that is signed in. A different account starts blank;
 // on a new phone the profile is restored from the online copy.
 function claimProfile(){
@@ -546,12 +550,13 @@ function claimProfile(){
   if (db.profile.uid && db.profile.uid !== u) { db.profile = {}; db.me = { contacts: [] }; db.settings.counselor = ''; save(); }   // a different account never inherits someone's private details
   const me = C.S.me;
   if (me) for (const k of ['rank','first','last','position','mos','phone','milEmail','email','uic']) if (!db.profile[k] && me[k]) db.profile[k] = me[k];
+  if (db.profile.uic && !unitById(db.profile.uic)) { db.profile.uic = ''; save(); }   // an old typed UIC is not on the official list: choose a unit instead
   if (db.profile.uid !== u) { db.profile.uid = u; save(); }
 }
 function viewProfileSetup(){
   const fields = PROFILE_FIELDS.filter(f => REQUIRED.includes(f.k));
   return `<div class="gate" style="max-width:440px"><div class="gate-logo">GB</div><h1>Welcome</h1><p class="gate-sub">Set up your profile</p>
-    <p class="note" style="text-align:center">Fill in the basics to continue. Everyone in your unit (everyone who enters the same UIC) can see them.</p>
+    <p class="note" style="text-align:center">Fill in the basics and pick your unit to continue. Once a leader of your unit approves you, everyone in the unit can see these details.</p>
     <form id="setupForm" data-form="setup" class="card form">${fields.map(f => field(f, db.profile[f.k])).join('')}
       <div id="setupMsg" class="gate-msg" role="alert"></div>
       <button class="btn pri block" type="submit">Save and continue</button></form>
@@ -725,7 +730,7 @@ function viewContactForm(id){
   return {title: id ? c.name : 'New Contact', back:'#/me', body};
 }
 
-// ---------- unit directory: basic profiles of everyone connected to the same UIC ----------
+// ---------- unit directory: basic profiles of everyone approved into the same unit ----------
 function peopleSorted(){
   return [...(window.Cloud ? Cloud.S.people : [])].sort((a,b) => rankIdx(b.rank) - rankIdx(a.rank) || (a.last||'').localeCompare(b.last||''));
 }
@@ -742,7 +747,7 @@ function viewUnit(){
     }).join('')}</div></div>`;
   }
   if (!ppl.length) body += `<div style="margin-top:14px">${empty('Nobody is listed yet.')}</div>`;
-  return {title:'Unit ' + s.me.uic, back:'#/account', body};
+  return {title:'Unit Directory', back:'#/account', body: `<p class="note" style="margin:14px 4px 0">${esc(unitName(s.me.uic))}</p>` + body};
 }
 function viewPerson(uid){
   const p = (window.Cloud ? Cloud.S.people : []).find(x => x.uid === uid);
@@ -760,13 +765,13 @@ function chainSorted(){ return [...db.chain].sort((a,b) => (a.order||0) - (b.ord
 function viewChain(){
   const p = db.profile, me = [p.rank, p.last].filter(Boolean).join(' ');
   const rows = chainSorted().map(c => `<button class="row" data-go="#/chain/${c.id}"><div class="main"><b>${esc(c.role)}</b><div class="sub">${esc(c.name || 'Not set — tap to add')}</div></div>${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g,''))}" data-act="stop">Call</a>` : ''}<span class="chev">›</span></button>`);
-  const mine = `<div class="row" style="border-top:0;background:var(--card2)"><span class="dot" style="background:var(--acc)"></span><div class="main"><b>${esc(db.me.position || 'You')}</b><div class="sub">${esc(me || 'Set up your profile')}${p.uic ? ' · UIC ' + esc(p.uic) : ''} · you</div></div></div>`;
+  const mine = `<div class="row" style="border-top:0;background:var(--card2)"><span class="dot" style="background:var(--acc)"></span><div class="main"><b>${esc(db.me.position || 'You')}</b><div class="sub">${esc(me || 'Set up your profile')}${p.uic ? ' · ' + esc(unitName(p.uic)) : ''} · you</div></div></div>`;
   const subs = sortSoldiers(db.soldiers).filter(s => s.position && /leader|sergeant|sgt|ldr/i.test(s.position)).map(s => `<button class="row" data-go="#/soldier/${s.id}"><div class="main"><b>${esc(s.position)}</b><div class="sub">${esc(nm(s))}</div></div><span class="chev">›</span></button>`);
   let body = `<h2>Above you</h2><div class="list">${rows.join('')}</div>`;
   body += `<h2>You</h2><div class="list">${mine}</div>`;
   body += `<h2>Your leaders</h2>` + (subs.length ? `<div class="list">${subs.join('')}</div>` : empty('Soldiers on your roster whose duty position includes "leader" or "sergeant" show up here.'));
   body += `<button class="btn block" data-go="#/chain/new">+ Add position</button>`;
-  body += `<p class="note" style="margin-top:18px">Fill in who is above you. When unit connections are added, this will fill in automatically from people who share your UIC.</p>`;
+  body += `<p class="note" style="margin-top:18px">Fill in who is above you. When unit connections are added, this will fill in automatically from people in your unit.</p>`;
   return {title:'Chain of Command', back:'#/more', body};
 }
 function viewChainForm(id){
@@ -785,7 +790,7 @@ function viewMore(){
   const signedIn = window.Cloud && Cloud.S.user;
   let body = signedIn ? `<div class="card" style="margin-top:14px;display:flex;align-items:center;gap:10px"><div class="main" style="flex:1;min-width:0"><b>Signed in</b><div class="note" style="overflow:hidden;text-overflow:ellipsis">${esc(Cloud.S.user.email)}</div></div><button class="btn danger" data-act="signOut">Sign out</button></div>` : '';
   body += `<h2>Profile</h2><div class="list">
-      <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([db.me.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, rank and UIC')}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([db.me.position, p.uic ? unitName(p.uic) : ''].filter(Boolean).join(' · ') || 'Name, rank and unit')}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
       ${window.Cloud && Cloud.isUnitLeader() ? `<button class="row" data-go="#/leadership"><div class="main"><b>Unit Leadership</b><div class="sub">${Cloud.S.requests.length ? Cloud.S.requests.length + ' waiting for approval' : 'Approve joiners, manage leaders'}</div></div>${Cloud.S.requests.length ? `<span class="pill r">${Cloud.S.requests.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
       ${window.Cloud && Cloud.S.isOwner ? `<button class="row" data-go="#/owner"><div class="main"><b>Owner: verify units</b><div class="sub">${Cloud.S.unverified.length ? Cloud.S.unverified.length + ' waiting' : 'No units waiting'}</div></div>${Cloud.S.unverified.length ? `<span class="pill r">${Cloud.S.unverified.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
@@ -1005,8 +1010,8 @@ const forms = {
   },
   profile(f, o){
     if (!o.last) return toast('Last name is required');
-    o.uic = (o.uic || '').toUpperCase().replace(/\s+/g, '');
-    if (o.uic && !UIC_RE.test(o.uic)) return toast('UIC must be 6 letters/numbers');
+    if (!unitById(o.uic)) return toast('Choose your unit from the list');
+    o.unit = unitName(o.uic);
     db.profile = Object.assign({}, o, { uid: db.profile.uid }); save(); goBack('#/more'); toast('Profile saved');
     if (window.Cloud) Cloud.syncProfile().catch(() => {});
   },
@@ -1029,9 +1034,17 @@ const forms = {
     const missing = REQUIRED.filter(k => !String(o[k] || '').trim());
     if (missing.length) return msg('Please fill in every field.');
     if (!/^\S+@\S+\.\S+$/.test(o.milEmail) || !/^\S+@\S+\.\S+$/.test(o.email)) return msg('Check that both email addresses are valid.');
-    db.profile = Object.assign({}, db.profile, o, { uid: Cloud.S.user.uid });
-    save(); if (window.Cloud) Cloud.syncProfile().catch(() => {});
+    if (!unitById(o.uic)) return msg('Choose your unit from the list.');
+    db.profile = Object.assign({}, db.profile, o, { uid: Cloud.S.user.uid, unit: unitName(o.uic) });
+    save();
     location.hash = '#/home'; render(true); toast('Profile saved');
+    // Picking a unit is how a person connects: send the join request right away.
+    (async () => {
+      try {
+        if (!(Cloud.S.me && Cloud.S.me.uic === o.uic)) { await Cloud.joinUnit(); toast(Cloud.S.access === 'approved' ? 'Connected to your unit' : 'Request sent to your unit leaders'); }
+        else await Cloud.syncProfile();
+      } catch (e) { toast(Cloud.msg(e)); }
+    })();
   },
   signin(f, o){
     cloudAct(async () => {

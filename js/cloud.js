@@ -1,4 +1,4 @@
-// The Green Book: online features (sign-in, UIC, platoons, alerts) via Firebase.
+// The Green Book: online features (sign-in, unit, platoons, alerts) via Firebase.
 // Loaded as a module AFTER js/app.js. It talks to app.js through window.Cloud and
 // window.onCloudChange. Only profile fields are shared online. Leader's book data stays on the phone.
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
@@ -27,7 +27,9 @@ const DAY = 864e5, INACTIVE_DAYS = 90;
 let unsubs = [];
 const notify = () => { if (window.onCloudChange) window.onCloudChange(); };
 const SHARED = ['rank','first','last','mos','phone','email','milEmail'];   // duty position lives in I Love Me, shared with platoon leaders only
-const UIC_RE = /^[A-Z0-9]{6}$/;
+// A unit is chosen from the official list in js/units.js. Its id is stored where a typed UIC used to be.
+const uname = id => (window.unitName ? window.unitName(id) : id);
+const validUnit = id => !!(window.unitById && window.unitById(id));
 
 function pub(){ const p = (window.db_profile ? window.db_profile() : {}); const o = {}; SHARED.forEach(k => o[k] = p[k] || ''); return o; }
 const label = p => `${p.rank || ''} ${p.last || ''}`.trim() || 'Someone';
@@ -146,15 +148,15 @@ const Cloud = {
   // Ask to join a unit. A brand-new UIC is created unverified and waits for the app owner.
   // An existing unit sends a request that its Unit Leadership group approves or denies.
   async joinUnit(){
-    const p = pub(), uic = ((window.db_profile ? window.db_profile() : {}).uic || '').toUpperCase();
-    if (!UIC_RE.test(uic)) throw new Error('Add a valid 6-character UIC to your profile first.');
+    const p = pub(), uic = (window.db_profile ? window.db_profile() : {}).uic || '';
+    if (!validUnit(uic)) throw new Error('Choose your unit in your profile first.');
     if (!p.last) throw new Error('Add your name to your profile first.');
     if (S.me && S.me.uic && S.me.uic !== uic) await Cloud.leaveUnit();
     const ur = doc(fs, 'units', uic), snap = await getDoc(ur);
     if (!snap.exists()) {
       await setDoc(ur, { adminUid: me(), verified: false, leaders: [me()], leaderInfo: { [me()]: label(p) }, createdAt: serverTimestamp() });
       await setDoc(doc(ur, 'approved', me()), { at: Date.now() });
-      try { const o = await getDoc(doc(fs, 'config', 'owner')); if (o.exists()) await sendAlert(o.data().uid, { type:'unit', text: `${label(p)} created unit ${uic}. It needs your verification.` }); } catch (e) {}
+      try { const o = await getDoc(doc(fs, 'config', 'owner')); if (o.exists()) await sendAlert(o.data().uid, { type:'unit', text: `${label(p)} started ${uname(uic)}. It needs your verification.` }); } catch (e) {}
     } else if (!(await getDoc(doc(ur, 'approved', me()))).exists()) {
       await setDoc(doc(ur, 'requests', me()), Object.assign({}, p, { uid: me(), label: label(p), createdAtMs: Date.now() }));
       for (const l of (snap.data().leaders || [])) await sendAlert(l, { type:'request', text: `${label(p)} asked to join your unit. Open More, then Unit Leadership, to approve or deny.` });
@@ -184,13 +186,13 @@ const Cloud = {
     const r = S.requests.find(x => x.uid === uid); if (!r) return;
     await setDoc(doc(uref(), 'approved', uid), { at: Date.now(), by: me() });
     await deleteDoc(doc(uref(), 'requests', uid));
-    await sendAlert(uid, { type:'approved', text: `${label(pub())} approved you into unit ${S.me.uic}.` });
+    await sendAlert(uid, { type:'approved', text: `${label(pub())} approved you into ${uname(S.me.uic)}.` });
     await logEvent(`Approved ${r.label}.`);
   },
   async deny(uid){
     const r = S.requests.find(x => x.uid === uid); if (!r) return;
     await deleteDoc(doc(uref(), 'requests', uid));
-    await sendAlert(uid, { type:'denied', text: `Your request to join unit ${S.me.uic} was not approved. Check the UIC with your leaders.` });
+    await sendAlert(uid, { type:'denied', text: `Your request to join ${uname(S.me.uic)} was not approved. Check your unit with your leaders.` });
     await logEvent(`Denied ${r.label}.`);
   },
   async removeFromUnit(uid){
@@ -198,13 +200,13 @@ const Cloud = {
     if ((S.unit.leaders || []).includes(uid)) throw new Error('Remove them from Unit Leadership first.');
     try { await deleteDoc(doc(uref(), 'people', uid)); } catch (e) {}
     await deleteDoc(doc(uref(), 'approved', uid));
-    await sendAlert(uid, { type:'removed', text: `You were removed from unit ${S.me.uic}.` });
+    await sendAlert(uid, { type:'removed', text: `You were removed from ${uname(S.me.uic)}.` });
     await logEvent(`Removed ${label(p)} from the unit.`);
   },
   async addLeader(uid){
     const p = S.people.find(x => x.uid === uid); if (!p) return;
     await updateDoc(uref(), { leaders: arrayUnion(uid), ['leaderInfo.' + uid]: label(p) });
-    await sendAlert(uid, { type:'leader', text: `You were added to Unit Leadership for ${S.me.uic}.` });
+    await sendAlert(uid, { type:'leader', text: `You were added to Unit Leadership for ${uname(S.me.uic)}.` });
     await alertLeaders({ type:'leader', text: `${label(pub())} added ${label(p)} to Unit Leadership.` });
     await logEvent(`Added ${label(p)} to Unit Leadership.`);
   },
@@ -213,7 +215,7 @@ const Cloud = {
     if (ls.length <= 1) throw new Error('Unit Leadership needs at least one person. Add a replacement first.');
     const name = (S.unit.leaderInfo && S.unit.leaderInfo[uid]) || 'A leader';
     await updateDoc(uref(), { leaders: arrayRemove(uid), ['leaderInfo.' + uid]: deleteField() });
-    if (uid !== me()) await sendAlert(uid, { type:'leader', text: `You were removed from Unit Leadership for ${S.me.uic}.` });
+    if (uid !== me()) await sendAlert(uid, { type:'leader', text: `You were removed from Unit Leadership for ${uname(S.me.uic)}.` });
     await alertLeaders({ type:'leader', text: `${label(pub())} removed ${name} from Unit Leadership.` });
     await logEvent(`Removed ${name} from Unit Leadership.`);
   },
@@ -223,13 +225,13 @@ const Cloud = {
   async verifyUnit(uic){
     const u = S.unverified.find(x => x.uic === uic); if (!u) return;
     await updateDoc(doc(fs, 'units', uic), { verified: true });
-    await sendAlert(u.adminUid, { type:'verified', text: `Unit ${uic} is verified. You can now approve members and create platoons.` });
+    await sendAlert(u.adminUid, { type:'verified', text: `${uname(uic)} is verified. You can now approve members and create platoons.` });
   },
   async rejectUnit(uic){
     const u = S.unverified.find(x => x.uic === uic); if (!u) return;
     await deleteDoc(doc(fs, 'units', uic, 'approved', u.adminUid));
     await deleteDoc(doc(fs, 'units', uic));
-    await sendAlert(u.adminUid, { type:'denied', text: `Unit ${uic} was not verified. Check the UIC and try again.` });
+    await sendAlert(u.adminUid, { type:'denied', text: `${uname(uic)} was not verified. Check with your chain of command and try again.` });
   },
 
   // ----- I Love Me: the sections a soldier chose to share with their platoon leaders -----
