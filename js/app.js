@@ -1,0 +1,730 @@
+'use strict';
+// ---------- constants ----------
+const KEY = 'leaderbook.v1';
+const RANKS = ['PV1','PV2','PFC','SPC','CPL','SGT','SSG','SFC','MSG','1SG','SGM','CSM','WO1','CW2','CW3','2LT','1LT','CPT','CIV'];
+const STATUSES = ['Present','Duty','Leave','Pass','Sick Call','Quarters','Appointment','TDY','School','Hospital','AWOL','Other'];
+const PRESENT = ['Present','Duty'];
+const COUNSEL_TYPES = ['Initial','Monthly','Quarterly','Event','Performance','Promotion','Corrective','Separation','Other'];
+const MON = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+const DAY = 864e5;
+
+const SOLDIER_FIELDS = [
+  {sec:'Basic'},
+  {k:'rank',l:'Rank',t:'select',o:RANKS},
+  {k:'last',l:'Last name',req:1},
+  {k:'first',l:'First name'},
+  {k:'position',l:'Duty position'},
+  {k:'squad',l:'Squad / Team'},
+  {k:'mos',l:'MOS'},
+  {k:'status',l:'Status',t:'select',o:STATUSES},
+  {sec:'Key Dates'},
+  {k:'dob',l:'Date of birth',t:'date'},
+  {k:'dor',l:'Date of rank',t:'date'},
+  {k:'basd',l:'BASD',t:'date'},
+  {k:'arrived',l:'Arrived unit',t:'date'},
+  {k:'ets',l:'ETS',t:'date'},
+  {sec:'Contact'},
+  {k:'phone',l:'Phone',t:'tel'},
+  {k:'email',l:'Email',t:'email'},
+  {k:'address',l:'Address',t:'area'},
+  {sec:'Family / Emergency'},
+  {k:'marital',l:'Marital status',t:'select',o:['Single','Married','Divorced','Separated','Widowed']},
+  {k:'spouse',l:'Spouse'},
+  {k:'children',l:'Children',t:'area'},
+  {k:'ecName',l:'Emergency contact'},
+  {k:'ecPhone',l:'Emergency phone',t:'tel'},
+  {sec:'Readiness'},
+  {k:'acft',l:'ACFT score',t:'number'},
+  {k:'acftDate',l:'ACFT date',t:'date'},
+  {k:'weapon',l:'Weapon qual',t:'select',o:['Expert','Sharpshooter','Marksman','Unqualified']},
+  {k:'qualDate',l:'Qual date',t:'date'},
+  {k:'bodyComp',l:'Body comp (AR 600-9)',t:'select',o:['Pass','Fail','Exempt']},
+  {k:'bodyCompDate',l:'Body comp date',t:'date'},
+  {k:'profile',l:'Profile',t:'select',o:['None','Temporary','Permanent']},
+  {k:'profileExp',l:'Profile expires',t:'date'},
+  {k:'medpros',l:'MEDPROS',t:'select',o:['Green','Amber','Red']},
+  {k:'dental',l:'Dental class',t:'select',o:['1','2','3','4']},
+  {sec:'Career'},
+  {k:'schools',l:'Schools / Courses',t:'area'},
+  {k:'awards',l:'Awards',t:'area'},
+  {k:'goals',l:'Goals',t:'area'},
+  {sec:'Notes'},
+  {k:'notes',l:'Notes',t:'area'}
+];
+const HEADER_KEYS = ['rank','last','first','position','squad','status'];
+
+// ---------- storage ----------
+const DEFAULT_CHAIN = ['Battalion Commander','Battalion CSM','Company Commander','First Sergeant','Platoon Leader'];
+function blank(){
+  return {soldiers:[],counselings:[],tasks:[],notes:[],profile:{},chain:DEFAULT_CHAIN.map((r,i) => ({id:'c'+i, role:r, name:'', phone:'', order:i+1})),settings:{unit:'',counselDays:30}};
+}
+function normalize(d){
+  const b = blank(); d = d || {};
+  const out = {
+    soldiers: Array.isArray(d.soldiers) ? d.soldiers : [],
+    counselings: Array.isArray(d.counselings) ? d.counselings : [],
+    tasks: Array.isArray(d.tasks) ? d.tasks : [],
+    notes: Array.isArray(d.notes) ? d.notes : [],
+    profile: Object.assign({}, d.profile || {}),
+    chain: Array.isArray(d.chain) ? d.chain : b.chain,
+    settings: Object.assign(b.settings, d.settings || {})
+  };
+  if (!out.profile.unit && out.settings.unit) out.profile.unit = out.settings.unit;
+  return out;
+}
+function load(){ try { return normalize(JSON.parse(localStorage.getItem(KEY) || '{}')); } catch(e){ return blank(); } }
+let db = load();
+window.db_profile = () => db.profile;   // lets js/cloud.js read the profile
+function save(){
+  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  catch (e) { setTimeout(() => toast('Warning: could not save on this device'), 1900); }
+}
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+
+// ---------- helpers ----------
+const $ = s => document.querySelector(s);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2,'0');
+const today = () => { const d = new Date(); d.setHours(0,0,0,0); return d; };
+const pd = s => s ? new Date(s + 'T00:00:00') : null;
+const iso = d => d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
+const daysUntil = s => Math.round((pd(s) - today()) / DAY);
+const daysSince = s => -daysUntil(s);
+const mil = s => { if (!s) return ''; const d = pd(s); return pad(d.getDate()) + MON[d.getMonth()] + String(d.getFullYear()).slice(2); };
+const milNow = () => { const d = new Date(); return pad(d.getDate()) + MON[d.getMonth()] + String(d.getFullYear()).slice(2) + ' ' + pad(d.getHours()) + pad(d.getMinutes()); };
+const getS = id => db.soldiers.find(s => s.id === id);
+const nm = s => s ? `${s.rank || ''} ${s.last || ''}`.trim() : 'Unknown';
+const fullNm = s => s ? `${nm(s)}${s.first ? ', ' + s.first : ''}` : 'Unknown';
+const isPresent = st => PRESENT.includes(st || 'Present');
+const rankIdx = r => { const i = RANKS.indexOf(r); return i < 0 ? -1 : i; };
+const sortSoldiers = arr => [...arr].sort((a,b) => (a.squad||'~').localeCompare(b.squad||'~') || rankIdx(b.rank) - rankIdx(a.rank) || (a.last||'').localeCompare(b.last||''));
+const lastCounsel = sid => db.counselings.filter(c => c.sid === sid && c.date).sort((a,b) => b.date.localeCompare(a.date))[0];
+function nextBday(dob){ const b = pd(dob), t = today(); const n = new Date(t.getFullYear(), b.getMonth(), b.getDate()); if (n < t) n.setFullYear(t.getFullYear()+1); return Math.round((n - t) / DAY); }
+function age(dob){ const b = pd(dob), t = today(); let a = t.getFullYear() - b.getFullYear(); if (t < new Date(t.getFullYear(), b.getMonth(), b.getDate())) a--; return a; }
+function statusCls(st){ st = st || 'Present'; return isPresent(st) ? 'g' : st === 'AWOL' ? 'r' : 'a'; }
+function pill(st){ return `<span class="pill ${statusCls(st)}">${esc(st || 'Present')}</span>`; }
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 1800); }
+function empty(msg){ return `<div class="empty">${msg}</div>`; }
+function soldierOpts(){ return sortSoldiers(db.soldiers).map(s => ({v:s.id, l:fullNm(s)})); }
+
+// ---------- forms ----------
+function field(f, v){
+  const id = 'f_' + f.k; let input;
+  if (f.t === 'select') {
+    const opts = [{v:'',l:'—'}, ...f.o.map(o => typeof o === 'string' ? {v:o,l:o} : o)];
+    input = `<select name="${f.k}" id="${id}" ${f.req?'required':''}>${opts.map(o => `<option value="${esc(o.v)}" ${o.v === (v ?? '') ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select>`;
+  } else if (f.t === 'area') {
+    input = `<textarea name="${f.k}" id="${id}" rows="3">${esc(v)}</textarea>`;
+  } else {
+    input = `<input name="${f.k}" id="${id}" type="${f.t || 'text'}" value="${esc(v)}" ${f.req?'required':''} ${f.t==='number'?'inputmode="numeric"':''} ${f.ph?`placeholder="${esc(f.ph)}"`:''} autocomplete="${f.ac || 'off'}">`;
+  }
+  return `<label class="fld"><span>${esc(f.l)}</span>${input}</label>`;
+}
+function formBody(fields, obj){
+  let h = '', open = false;
+  for (const f of fields) {
+    if (f.sec) { if (open) h += '</div>'; h += `<h2>${esc(f.sec)}</h2><div class="card form">`; open = true; }
+    else { if (!open) { h += '<div class="card form" style="margin-top:14px">'; open = true; } h += field(f, obj[f.k]); }
+  }
+  return h + (open ? '</div>' : '');
+}
+function readForm(el){ const o = {}; new FormData(el).forEach((v,k) => o[k] = typeof v === 'string' ? v.trim() : v); return o; }
+
+// ---------- alerts ----------
+function alerts(){
+  const out = [], cd = +db.settings.counselDays || 30;
+  for (const s of db.soldiers) {
+    const n = nm(s), go = '#/soldier/' + s.id, missing = [];
+    const lc = lastCounsel(s.id);
+    if (!lc) missing.push('counseling');
+    else { const d = daysSince(lc.date); if (d > cd) out.push({lvl:'red', t:n, sub:`Counseling overdue — last one ${d} days ago`, go}); }
+    if (lc && lc.followUp) { const d = daysUntil(lc.followUp); if (d <= 7) out.push({lvl: d < 0 ? 'red' : 'amber', t:n, sub: d < 0 ? `Counseling follow-up ${-d} days past (${mil(lc.followUp)})` : `Counseling follow-up ${d === 0 ? 'today' : 'in ' + d + ' days'}`, go}); }
+    if (s.ets) { const d = daysUntil(s.ets); if (d >= 0 && d <= 120) out.push({lvl: d <= 60 ? 'red' : 'amber', t:n, sub:`ETS in ${d} days (${mil(s.ets)})`, go}); }
+    if (!s.acftDate) missing.push('ACFT'); else { const d = daysSince(s.acftDate); if (d > 180) out.push({lvl:'red', t:n, sub:`ACFT is ${d} days old`, go}); }
+    if (!s.qualDate) missing.push('weapon qual'); else { const d = daysSince(s.qualDate); if (d > 365) out.push({lvl:'red', t:n, sub:`Weapon qual is ${d} days old`, go}); }
+    if (s.bodyComp === 'Fail') out.push({lvl:'red', t:n, sub:'Failed body composition', go});
+    if (s.profile && s.profile !== 'None' && s.profileExp) { const d = daysUntil(s.profileExp); if (d < 0) out.push({lvl:'red', t:n, sub:`Profile expired ${mil(s.profileExp)}`, go}); else if (d <= 14) out.push({lvl:'amber', t:n, sub:`Profile expires in ${d} days`, go}); }
+    if (s.medpros === 'Red' || s.dental === '3' || s.dental === '4') out.push({lvl:'red', t:n, sub:`Medical readiness: ${[s.medpros === 'Red' ? 'MEDPROS red' : '', (s.dental === '3' || s.dental === '4') ? 'dental class ' + s.dental : ''].filter(Boolean).join(', ')}`, go});
+    if (s.dob) { const d = nextBday(s.dob); if (d <= 14) out.push({lvl:'blue', t:n, sub: d === 0 ? 'Birthday today' : `Birthday in ${d} days (${mil(s.dob).slice(0,5)})`, go}); }
+    if (missing.length) out.push({lvl:'amber', t:n, sub:'No record: ' + missing.join(', '), go});
+  }
+  for (const t of db.tasks) if (!t.done && t.due && daysUntil(t.due) < 0) out.push({lvl:'red', t:'Task overdue', sub:`${t.title} (due ${mil(t.due)})`, go:'#/tasks'});
+  const order = {red:0, amber:1, blue:2};
+  return out.sort((a,b) => order[a.lvl] - order[b.lvl]);
+}
+function alertRow(a){ return `<button class="row" data-go="${a.go}"><span class="dot ${a.lvl}"></span><div class="main"><b>${esc(a.t)}</b><div class="sub">${esc(a.sub)}</div></div><span class="chev">›</span></button>`; }
+
+// ---------- views ----------
+// each view returns {title, back?, right?, body}
+function btn(label, go, cls=''){ return `<button class="btn ${cls}" data-go="${go}">${label}</button>`; }
+
+function viewHome(){
+  const s = db.soldiers, present = s.filter(x => isPresent(x.status)).length;
+  const al = alerts();
+  const tasks = db.tasks.filter(t => !t.done).sort(byDue).slice(0,5);
+  const C = window.Cloud, unread = C ? C.S.inbox.filter(i => !i.read) : [];
+  let body = unread.length ? `<h2>New in your unit <small>${unread.length}</small></h2><div class="list">${unread.slice(0,3).map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot blue"></span><div class="main"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>${unread.length > 3 ? `<button class="btn ghost" data-go="#/inbox">See all alerts</button>` : ''}` : '';
+  body += `
+    <div class="stats">
+      <div class="stat" data-go="#/perstat"><b>${s.length}</b><span>Assigned</span></div>
+      <div class="stat" data-go="#/perstat"><b class="g">${present}</b><span>Present</span></div>
+      <div class="stat" data-go="#/perstat"><b class="${s.length - present ? 'a' : ''}">${s.length - present}</b><span>Away</span></div>
+    </div>
+    <h2>Alerts <small>${al.length || ''}</small></h2>`;
+  if (!s.length) body += empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`);
+  else body += al.length ? `<div class="list">${al.map(alertRow).join('')}</div>` : empty('All clear. Nothing needs attention.');
+  body += `<h2>Open tasks</h2>` + (tasks.length ? `<div class="list">${tasks.map(taskRow).join('')}</div>` : empty('No open tasks.'));
+  return {title: db.profile.unit || 'The Green Book', right: btn('PERSTAT', '#/perstat'), body};
+}
+
+function viewRoster(){
+  const list = sortSoldiers(db.soldiers);
+  const groups = {};
+  list.forEach(s => (groups[s.squad || 'Unassigned'] = groups[s.squad || 'Unassigned'] || []).push(s));
+  let body = list.length ? `<input class="search" id="rq" type="search" placeholder="Search name, position, MOS…">` : '';
+  if (!list.length) body += `<div style="margin-top:14px">${empty('No soldiers yet. Tap <b>+ Add</b> to start your roster.')}</div>`;
+  for (const [g, arr] of Object.entries(groups)) {
+    body += `<div class="grp"><h2>${esc(g)} <small>${arr.length}</small></h2><div class="list">${arr.map(soldierRow).join('')}</div></div>`;
+  }
+  return {title:'Roster', right: btn('+ Add', '#/soldier/new', 'pri'), body};
+}
+function soldierRow(s){
+  const srch = [s.rank, s.last, s.first, s.position, s.squad, s.mos].join(' ').toLowerCase();
+  return `<button class="row" data-go="#/soldier/${s.id}" data-s="${esc(srch)}"><div class="main"><b>${esc(nm(s))}</b>${s.first ? ', ' + esc(s.first) : ''}<div class="sub">${esc([s.position, s.mos].filter(Boolean).join(' · ') || '—')}</div></div>${pill(s.status)}<span class="chev">›</span></button>`;
+}
+
+function fmtVal(f, v, s){
+  if (f.t === 'date') {
+    let extra = '';
+    if (f.k === 'dob') extra = ` · age ${age(v)}`;
+    else if (f.k === 'ets' || f.k === 'profileExp') { const d = daysUntil(v); extra = d >= 0 ? ` · in ${d} days` : ` · ${-d} days ago`; }
+    else if (['acftDate','qualDate','bodyCompDate','arrived'].includes(f.k)) extra = ` · ${daysSince(v)} days ago`;
+    return esc(mil(v)) + `<span style="color:var(--mut)">${extra}</span>`;
+  }
+  if (f.t === 'tel') return `<a href="tel:${esc(v.replace(/[^\d+]/g,''))}">${esc(v)}</a>`;
+  if (f.t === 'email') return `<a href="mailto:${esc(v)}">${esc(v)}</a>`;
+  return esc(v);
+}
+
+function viewSoldier(id){
+  const s = getS(id); if (!s) return notFound();
+  const phone = (s.phone || '').replace(/[^\d+]/g,'');
+  let body = `<div class="card hero">
+      <div class="nm">${esc(nm(s))}${s.first ? ', ' + esc(s.first) : ''}</div>
+      <div class="ps">${esc([s.position, s.squad, s.mos].filter(Boolean).join(' · ') || 'No position set')}</div>
+      ${s.cloudUid ? '<div class="note">Joined through The Green Book. Name, position and contact info update from their profile.</div>' : ''}
+      <div style="display:flex;align-items:center;gap:8px;margin-top:6px"><span style="color:var(--mut);font-size:14px">Status</span>
+        <select class="status" data-status="${s.id}">${STATUSES.map(o => `<option ${o === (s.status||'Present') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
+      ${phone || s.email ? `<div class="qa">${phone ? `<a class="btn" href="tel:${esc(phone)}">Call</a><a class="btn" href="sms:${esc(phone)}">Text</a>` : ''}${s.email ? `<a class="btn" href="mailto:${esc(s.email)}">Email</a>` : ''}</div>` : ''}
+    </div>`;
+  // counselings
+  const cs = db.counselings.filter(c => c.sid === id).sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  body += `<h2>Counselings <button class="btn" data-go="#/counsel/new/${id}">+ Add</button></h2>`;
+  body += cs.length ? `<div class="list">${cs.map(c => counselRow(c, false)).join('')}</div>` : empty('No counselings recorded.');
+  // tasks
+  const ts = db.tasks.filter(t => t.sid === id && !t.done).sort(byDue);
+  if (ts.length) body += `<h2>Open tasks</h2><div class="list">${ts.map(taskRow).join('')}</div>`;
+  // detail sections
+  let cur = null, rows = [];
+  const flush = () => { if (cur && rows.length) body += `<h2>${esc(cur)}</h2><div class="card kv">${rows.join('')}</div>`; rows = []; };
+  for (const f of SOLDIER_FIELDS) {
+    if (f.sec) { flush(); cur = f.sec; continue; }
+    if (HEADER_KEYS.includes(f.k)) continue;
+    const v = s[f.k]; if (!v) continue;
+    rows.push(`<div><dt>${esc(f.l)}</dt><dd>${fmtVal(f, v, s)}</dd></div>`);
+  }
+  flush();
+  body += `<button class="btn block" data-go="#/soldier/${id}/edit">Edit soldier</button>`;
+  return {title: nm(s), back:'#/roster', right: btn('Edit', `#/soldier/${id}/edit`), body};
+}
+
+function viewSoldierForm(id){
+  const s = id ? getS(id) : {status:'Present'}; if (!s) return notFound();
+  let body = `<form data-form="soldier" data-id="${id || ''}">${formBody(SOLDIER_FIELDS, s)}
+    <button class="btn pri block" type="submit">Save</button>
+    ${id ? `<button class="btn danger block" type="button" data-act="delSoldier" data-id="${id}">Remove soldier</button>` : ''}
+    </form>`;
+  return {title: id ? 'Edit ' + nm(s) : 'New Soldier', back: id ? '#/soldier/' + id : '#/roster', body};
+}
+
+function counselRow(c, showName = true){
+  const s = getS(c.sid);
+  const head = showName ? `<b>${esc(nm(s))}</b> · ${esc(c.type || 'Counseling')}` : `<b>${esc(c.type || 'Counseling')}</b>`;
+  return `<button class="row" data-go="#/counsel/${c.id}"><div class="main">${head}<div class="sub">${esc(mil(c.date))}${c.summary ? ' — ' + esc(c.summary) : ''}</div></div><span class="chev">›</span></button>`;
+}
+
+function viewCounselList(){
+  const cd = +db.settings.counselDays || 30;
+  const due = sortSoldiers(db.soldiers).map(s => { const lc = lastCounsel(s.id); return {s, d: lc ? daysSince(lc.date) : null}; })
+    .filter(x => x.d === null || x.d > cd).sort((a,b) => (b.d ?? 1e9) - (a.d ?? 1e9));
+  let body = `<h2>Due (every ${cd} days) <small>${due.length || ''}</small></h2>`;
+  body += !db.soldiers.length ? empty('Add soldiers to the roster first.') : due.length ? `<div class="list">${due.map(x => `<button class="row" data-go="#/counsel/new/${x.s.id}"><span class="dot ${x.d === null ? 'amber' : 'red'}"></span><div class="main"><b>${esc(nm(x.s))}</b><div class="sub">${x.d === null ? 'Never counseled' : `Last counseled ${x.d} days ago`}</div></div><span class="btn">+ Counsel</span></button>`).join('')}</div>` : empty('Everyone is current. Good work.');
+  const all = [...db.counselings].sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  body += `<h2>History <small>${all.length || ''}</small></h2>` + (all.length ? `<div class="list">${all.map(c => counselRow(c)).join('')}</div>` : empty('No counselings recorded yet.'));
+  return {title:'Counseling', right: db.soldiers.length ? btn('+ New', '#/counsel/new', 'pri') : '', body};
+}
+
+function counselFields(){
+  return [
+    {k:'sid', l:'Soldier', t:'select', o:soldierOpts(), req:1},
+    {k:'type', l:'Type', t:'select', o:COUNSEL_TYPES},
+    {k:'date', l:'Date', t:'date', req:1},
+    {k:'counselor', l:'Counselor'},
+    {k:'summary', l:'Purpose / key points', t:'area'},
+    {k:'plan', l:'Plan of action', t:'area'},
+    {k:'followUp', l:'Follow-up date', t:'date'},
+    {k:'signed', l:'DA 4856 signed', t:'select', o:['Yes','No','Refused']}
+  ];
+}
+function viewCounselForm(id, presetSid){
+  const c = id ? db.counselings.find(x => x.id === id) : {sid: presetSid || '', date: iso(today()), type:'Monthly', counselor: db.settings.counselor || ''};
+  if (!c) return notFound();
+  const backTo = presetSid ? '#/soldier/' + presetSid : '#/counsel';
+  const body = `<form data-form="counsel" data-id="${id || ''}" data-back="${backTo}">${formBody(counselFields(), c)}
+    <button class="btn pri block" type="submit">Save</button>
+    ${id ? `<button class="btn danger block" type="button" data-act="delCounsel" data-id="${id}">Delete counseling</button>` : ''}</form>`;
+  return {title: id ? 'Counseling' : 'New Counseling', back: backTo, body};
+}
+
+function byDue(a,b){ return (a.due || '9999').localeCompare(b.due || '9999'); }
+function taskRow(t){
+  const s = t.sid ? getS(t.sid) : null;
+  const od = !t.done && t.due && daysUntil(t.due) < 0;
+  const sub = [t.due ? `<span class="${od ? 'r' : ''}">Due ${esc(mil(t.due))}</span>` : '', s ? esc(nm(s)) : ''].filter(Boolean).join(' · ');
+  return `<label class="row task ${t.done ? 'done' : ''}"><input type="checkbox" data-task="${t.id}" ${t.done ? 'checked' : ''}><div class="main">${esc(t.title)}${sub ? `<div class="sub">${sub}</div>` : ''}</div><button type="button" class="x" data-act="delTask" data-id="${t.id}" aria-label="Delete">×</button></label>`;
+}
+function viewTasks(){
+  const open = db.tasks.filter(t => !t.done).sort(byDue);
+  const done = db.tasks.filter(t => t.done).sort((a,b) => (b.doneAt||0) - (a.doneAt||0));
+  let body = `<form data-form="task" class="card form" style="margin-top:14px">
+      ${field({k:'title', l:'New task', req:1, ph:'e.g. Turn in DA 31s to CO'}, '')}
+      <div class="inline" style="margin-top:8px">${field({k:'due', l:'Due', t:'date'}, '')}${field({k:'sid', l:'Soldier (optional)', t:'select', o:soldierOpts()}, '')}</div>
+      <button class="btn pri block" type="submit">Add task</button></form>`;
+  body += `<h2>Open <small>${open.length || ''}</small></h2>` + (open.length ? `<div class="list">${open.map(taskRow).join('')}</div>` : empty('Nothing open.'));
+  if (done.length) body += `<h2>Completed <button class="btn ghost" data-act="clearDone">Clear</button></h2><div class="list">${done.slice(0,30).map(taskRow).join('')}</div>`;
+  return {title:'Tasks', body};
+}
+
+function viewPerstat(){
+  const s = sortSoldiers(db.soldiers), counts = {};
+  s.forEach(x => { const st = x.status || 'Present'; counts[st] = (counts[st] || 0) + 1; });
+  const pdy = s.filter(x => isPresent(x.status)).length;
+  let body = `<div class="stats"><div class="stat"><b>${s.length}</b><span>Assigned</span></div><div class="stat"><b class="g">${pdy}</b><span>Present</span></div><div class="stat"><b class="${s.length - pdy ? 'a' : ''}">${s.length - pdy}</b><span>Away</span></div></div>`;
+  body += `<div class="chips">${STATUSES.filter(st => counts[st]).map(st => `<span class="pill ${statusCls(st)}">${st}: ${counts[st]}</span>`).join('')}</div>`;
+  body += `<div class="qa"><button class="btn pri" data-act="sharePerstat">Copy / Send report</button><button class="btn" data-act="allPresent">All present</button></div>`;
+  body += `<h2>Soldiers</h2>` + (s.length ? `<div class="list">${s.map(x => `<div class="row"><div class="main"><b>${esc(nm(x))}</b><div class="sub">${esc(x.squad || '')}</div></div><select class="status" data-status="${x.id}">${STATUSES.map(o => `<option ${o === (x.status || 'Present') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`).join('')}</div>` : empty('No soldiers on the roster.'));
+  return {title:'PERSTAT', back:'#/home', body};
+}
+function perstatText(){
+  const s = sortSoldiers(db.soldiers), by = {};
+  s.forEach(x => { const st = x.status || 'Present'; (by[st] = by[st] || []).push(x); });
+  const pdy = s.filter(x => isPresent(x.status)).length;
+  let t = `PERSTAT${db.profile.unit ? ' – ' + db.profile.unit : ''}${db.profile.uic ? ' (' + db.profile.uic + ')' : ''}\n${milNow()}\nAssigned: ${s.length}\nPresent: ${pdy}\n`;
+  for (const st of STATUSES) if (by[st] && !PRESENT.includes(st)) t += `${st}: ${by[st].length} (${by[st].map(nm).join(', ')})\n`;
+  return t.trim();
+}
+
+const PROFILE_FIELDS = [
+  {sec:'About you'},
+  {k:'rank', l:'Rank', t:'select', o:RANKS},
+  {k:'first', l:'First name'},
+  {k:'last', l:'Last name', req:1},
+  {k:'position', l:'Duty position', ph:'e.g. Platoon Sergeant'},
+  {k:'mos', l:'MOS'},
+  {k:'phone', l:'Phone', t:'tel'},
+  {k:'email', l:'Email', t:'email'},
+  {sec:'Your unit'},
+  {k:'unit', l:'Unit / platoon name', ph:'e.g. 1st PLT, B Co, 2-5 IN'},
+  {k:'uic', l:'UIC', ph:'6 characters, e.g. WABC12'}
+];
+const UIC_RE = /^[A-Z0-9]{6}$/;
+function viewProfile(){
+  const body = `<form data-form="profile">${formBody(PROFILE_FIELDS, db.profile)}
+    <div class="card note" style="margin-top:14px">Your UIC (Unit Identification Code) identifies your unit. Later, everyone who enters the same UIC will be able to connect with you here. For now your profile is saved on this phone only.</div>
+    <button class="btn pri block" type="submit">Save profile</button></form>`;
+  return {title:'My Profile', back:'#/more', body};
+}
+// ---------- online: account, unit, platoons, alerts (data comes from js/cloud.js) ----------
+function when(ms){ if (!ms) return ''; const d = new Date(ms); return mil(iso(d)) + ' ' + pad(d.getHours()) + pad(d.getMinutes()); }
+function accountSummary(){
+  const C = window.Cloud; if (!C) return 'Online features unavailable';
+  const s = C.S; if (!s.ready) return 'Connecting…'; if (!s.user) return 'Not signed in';
+  if (!s.me || !s.me.uic) return 'Signed in · not connected to a unit';
+  return `UIC ${s.me.uic}` + (s.platoon ? ' · ' + s.platoon.name : ' · pick a platoon');
+}
+function viewAccount(){
+  const C = window.Cloud, back = '#/more';
+  if (!C) return {title:'Account & Unit', back, body: `<div style="margin-top:14px">${empty('Online features did not load. Check your connection and reopen the app.')}</div>`};
+  const s = C.S;
+  if (!s.ready) return {title:'Account & Unit', back, body: `<div style="margin-top:14px">${empty('Connecting…')}</div>`};
+  const p = db.profile;
+  if (!s.user) {
+    return {title:'Account & Unit', back, body: `<form data-form="signin" class="card form" style="margin-top:14px">
+      ${field({k:'email', l:'Email', t:'email', ac:'email'}, '')}
+      ${field({k:'password', l:'Password (8+ characters)', t:'password', ac:'current-password'}, '')}
+      <button class="btn pri block" type="submit">Sign in</button>
+      <button class="btn block" type="button" data-act="signUp">Create account</button>
+      <button class="btn ghost" type="button" data-act="resetPw" style="margin-top:8px">Forgot password?</button></form>
+      <p class="note" style="margin-top:14px">Sign in to connect with your unit. Only your profile (rank, name, position, MOS, phone, email) is shared, and only with the leaders of the platoon you join. Your leader's book stays on this phone.</p>`};
+  }
+  let body = '';
+  if (s.error) body += `<div class="card note r" style="margin-top:14px">${esc(s.error)}</div>`;
+  if (s.notice) body += `<div class="card note a" style="margin-top:14px">${esc(s.notice)}</div>`;
+  body += `<div class="card" style="margin-top:14px"><b>${esc(s.user.email)}</b><div class="note">Signed in</div></div>`;
+  const uic = (p.uic || '').toUpperCase();
+  if (!s.me || !s.me.uic) {
+    body += `<h2>Connect to your unit</h2><div class="card">`;
+    if (!p.last || !uic) body += `<p class="note" style="margin-top:0">First add your name and UIC to your profile.</p><button class="btn pri block" data-go="#/profile">Open My Profile</button>`;
+    else body += `<p class="note" style="margin-top:0">Your profile says <b>${esc(nm(p))}</b>, UIC <b>${esc(uic)}</b>. Connecting shares your profile with the unit. If nobody has used this UIC yet, you become its administrator.</p><button class="btn pri block" data-act="joinUnit">Connect to UIC ${esc(uic)}</button>`;
+    body += `</div>`;
+  } else {
+    if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile UIC (<b>${esc(uic)}</b>) is different from the unit you are connected to (<b>${esc(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${esc(uic)}</button></div>`;
+    body += `<h2>Unit <small>${esc(s.me.uic)}${s.unit && s.unit.adminUid === s.user.uid ? ' · administrator' : ''}</small></h2>`;
+    if (!s.platoon) {
+      if (!s.platoonsLoaded) body += empty('Loading platoons…');
+      else body += s.platoons.length ? `<div class="list">${s.platoons.map(pl => `<div class="row"><div class="main"><b>${esc(pl.name)}</b><div class="sub">${esc(Object.values(pl.leaderInfo || {}).join(' · ') || 'No leaders listed')}</div></div><button class="btn pri" data-act="joinPlatoon" data-id="${pl.id}">Join</button></div>`).join('')}</div>` : empty('No platoons yet. Create the first one below.');
+      body += `<h2>Create a platoon</h2><form data-form="platoon" class="card form">
+        ${field({k:'name', l:'Platoon name', req:1, ph:'e.g. 1st Platoon'}, '')}
+        ${field({k:'title', l:'Your role', t:'select', o:['Platoon Sergeant','Platoon Leader','Other leader']}, 'Platoon Sergeant')}
+        <p class="note">You become a leader of this platoon. Anyone who joins it will alert you, and their profile will appear on your roster.</p>
+        <button class="btn pri block" type="submit">Create platoon</button></form>`;
+    } else {
+      const pl = s.platoon, lead = C.isLeader();
+      body += `<h2>Your platoon</h2><div class="card"><div style="font-size:20px;font-weight:700">${esc(pl.name)}</div><div class="note">${esc(Object.values(pl.leaderInfo || {}).join(' · '))}</div>
+        <p class="note">${lead ? 'You are a leader here. New members alert you and appear on your Roster automatically.' : 'The platoon leaders were alerted when you joined and can see your profile.'}</p></div>`;
+      if (lead) {
+        const others = s.members.filter(m => m.uid !== s.user.uid);
+        body += `<h2>Members <small>${others.length}</small></h2>` + (others.length ? `<div class="list">${others.map(m => `<div class="row"><div class="main"><b>${esc(nm(m))}${m.first ? ', ' + esc(m.first) : ''}</b><div class="sub">${esc(m.position || '')}${pl.leaders.includes(m.uid) ? ' · leader' : ''}</div></div>${pl.leaders.includes(m.uid) ? '' : `<button class="btn" data-act="makeLeader" data-id="${m.uid}">Make leader</button>`}<button class="btn danger" data-act="removeMember" data-id="${m.uid}">Remove</button></div>`).join('')}</div>` : empty('Nobody else has joined yet. Share your UIC with your soldiers.'));
+      }
+      body += `<button class="btn block" data-act="leavePlatoon">Leave platoon</button>`;
+      if (lead) body += `<button class="btn danger block" data-act="deletePlatoon">Delete platoon</button>`;
+    }
+    body += `<button class="btn danger block" data-act="leaveUnit" style="margin-top:22px">Leave unit</button>`;
+  }
+  body += `<button class="btn block" data-act="signOut" style="margin-top:22px">Sign out</button>`;
+  return {title:'Account & Unit', back, body};
+}
+function viewInbox(){
+  const C = window.Cloud, items = C ? C.S.inbox : [];
+  let body = items.length ? `<div style="margin-top:14px" class="list">${items.map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><div class="main" style="${i.read ? 'color:var(--mut)' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
+    : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in under Account &amp; Unit to receive alerts.')}</div>`;
+  return {title:'Alerts', back:'#/more', body};
+}
+// Copy new platoon members' profiles into the leader's local roster (private leader data stays local).
+function syncRoster(){
+  const C = window.Cloud; if (!C) return;
+  const st = C.S; if (!st.user || !st.platoon || !C.isLeader()) return;
+  let changed = false;
+  for (const m of st.members) {
+    if (m.uid === st.user.uid) continue;
+    const f = {}; ['rank','first','last','position','mos','phone','email'].forEach(k => { if (m[k]) f[k] = m[k]; });
+    const s = db.soldiers.find(x => x.cloudUid === m.uid);
+    if (!s) { db.soldiers.push(Object.assign({id: uid(), cloudUid: m.uid, status:'Present', squad:''}, f)); changed = true; }
+    else for (const k in f) if (s[k] !== f[k]) { s[k] = f[k]; changed = true; }
+  }
+  if (changed) save();
+}
+window.onCloudChange = () => {
+  syncRoster();
+  const el = document.activeElement;
+  if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+  render(false);
+};
+function chainSorted(){ return [...db.chain].sort((a,b) => (a.order||0) - (b.order||0)); }
+function viewChain(){
+  const p = db.profile, me = [p.rank, p.last].filter(Boolean).join(' ');
+  const rows = chainSorted().map(c => `<button class="row" data-go="#/chain/${c.id}"><div class="main"><b>${esc(c.role)}</b><div class="sub">${esc(c.name || 'Not set — tap to add')}</div></div>${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g,''))}" data-act="stop">Call</a>` : ''}<span class="chev">›</span></button>`);
+  const mine = `<div class="row" style="border-top:0;background:var(--card2)"><span class="dot" style="background:var(--acc)"></span><div class="main"><b>${esc(p.position || 'You')}</b><div class="sub">${esc(me || 'Set up your profile')}${p.uic ? ' · UIC ' + esc(p.uic) : ''} · you</div></div></div>`;
+  const subs = sortSoldiers(db.soldiers).filter(s => s.position && /leader|sergeant|sgt|ldr/i.test(s.position)).map(s => `<button class="row" data-go="#/soldier/${s.id}"><div class="main"><b>${esc(s.position)}</b><div class="sub">${esc(nm(s))}</div></div><span class="chev">›</span></button>`);
+  let body = `<h2>Above you</h2><div class="list">${rows.join('')}</div>`;
+  body += `<h2>You</h2><div class="list">${mine}</div>`;
+  body += `<h2>Your leaders</h2>` + (subs.length ? `<div class="list">${subs.join('')}</div>` : empty('Soldiers on your roster whose duty position includes "leader" or "sergeant" show up here.'));
+  body += `<button class="btn block" data-go="#/chain/new">+ Add position</button>`;
+  body += `<p class="note" style="margin-top:18px">Fill in who is above you. When unit connections are added, this will fill in automatically from people who share your UIC.</p>`;
+  return {title:'Chain of Command', back:'#/more', body};
+}
+function viewChainForm(id){
+  const c = id ? db.chain.find(x => x.id === id) : {order: (Math.max(0, ...db.chain.map(x => x.order || 0)) + 1)};
+  if (!c) return notFound();
+  const fields = [{k:'role', l:'Position', req:1, ph:'e.g. Company Commander'}, {k:'name', l:'Name', ph:'e.g. CPT Smith'}, {k:'phone', l:'Phone', t:'tel'}, {k:'order', l:'Order (1 = top of chain)', t:'number'}];
+  const body = `<form data-form="chain" data-id="${id || ''}"><div class="card form" style="margin-top:14px">${fields.map(f => field(f, c[f.k])).join('')}</div>
+    <button class="btn pri block" type="submit">Save</button>
+    ${id ? `<button class="btn danger block" type="button" data-act="delChain" data-id="${id}">Remove position</button>` : ''}</form>`;
+  return {title: id ? c.role : 'New Position', back:'#/chain', body};
+}
+
+function viewMore(){
+  const notes = [...db.notes].sort((a,b) => (b.updated||0) - (a.updated||0));
+  const p = db.profile, pn = [p.rank, p.first, p.last].filter(Boolean).join(' ');
+  let body = `<h2>Profile</h2><div class="list">
+      <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([p.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, position and UIC')}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/inbox"><div class="main"><b>Alerts</b><div class="sub">${esc(window.Cloud && Cloud.S.user ? (Cloud.unread() ? Cloud.unread() + ' new' : 'No new alerts') : 'Sign in to receive alerts')}</div></div>${window.Cloud && Cloud.unread() ? `<span class="pill r">${Cloud.unread()}</span>` : ''}<span class="chev">›</span></button>
+      <button class="row" data-go="#/chain"><div class="main"><b>Chain of Command</b><div class="sub">${esc(chainSorted().filter(c => c.name).length + ' of ' + db.chain.length + ' filled in')}</div></div><span class="chev">›</span></button></div>`;
+  body += `<h2>Notes <button class="btn" data-go="#/note/new">+ New</button></h2>`;
+  body += notes.length ? `<div class="list">${notes.map(n => `<button class="row" data-go="#/note/${n.id}"><div class="main"><b>${esc(n.title || 'Untitled')}</b><div class="sub">${esc((n.body || '').slice(0,80))}</div></div><span class="chev">›</span></button>`).join('')}</div>` : empty('Meeting notes, training schedules, key info.');
+  body += `<form data-form="settings"><h2>Settings</h2><div class="card form">
+      ${field({k:'counselor', l:'Default counselor name', ph:'e.g. SSG Doe'}, db.settings.counselor || [db.profile.rank, db.profile.last].filter(Boolean).join(' '))}
+      ${field({k:'counselDays', l:'Counsel every (days)', t:'number'}, db.settings.counselDays)}
+      <button class="btn pri block" type="submit">Save settings</button></div></form>`;
+  body += `<h2>Backup</h2><div class="card">
+      <p class="note" style="margin-top:0">Your data lives <b>only on this phone</b>. Export a backup regularly and save it to Files or iCloud. If you clear Safari's website data, it is erased.</p>
+      <button class="btn pri block" data-act="exportData">Export backup</button>
+      <button class="btn block" data-act="importData">Restore from backup</button></div>`;
+  body += `<h2>OPSEC / PII</h2><div class="card note">Do <b>not</b> store SSNs, DoD ID numbers, medical diagnoses, or any classified or CUI information. Keep entries to what a leader's book needs. Lock your phone with a passcode or Face ID.</div>`;
+  body += `<h2>Danger zone</h2><button class="btn danger block" data-act="eraseAll" style="margin-top:0">Erase all data</button>`;
+  body += `<p class="note" style="text-align:center;margin-top:24px">The Green Book · ${db.soldiers.length} soldiers · ${db.counselings.length} counselings</p>`;
+  return {title:'More', body};
+}
+
+function viewNote(id){
+  const n = id ? db.notes.find(x => x.id === id) : {};
+  if (!n) return notFound();
+  const body = `<form data-form="note" data-id="${id || ''}"><div class="card form" style="margin-top:14px">
+    ${field({k:'title', l:'Title'}, n.title)}
+    <label class="fld"><span>Note</span><textarea name="body" rows="14">${esc(n.body)}</textarea></label></div>
+    <button class="btn pri block" type="submit">Save</button>
+    ${id ? `<button class="btn danger block" type="button" data-act="delNote" data-id="${id}">Delete note</button>` : ''}</form>`;
+  return {title: id ? 'Note' : 'New Note', back:'#/more', body};
+}
+
+function notFound(){ return {title:'Not found', back:'#/home', body: `<div style="margin-top:14px">${empty('That item no longer exists.')}</div>`}; }
+
+// ---------- router ----------
+let prevHash = null;
+function parts(){ return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean); }
+function render(scroll){
+  const [a = 'home', b, c] = parts();
+  let v;
+  switch (a) {
+    case 'roster': v = viewRoster(); break;
+    case 'soldier': v = b === 'new' ? viewSoldierForm(null) : c === 'edit' ? viewSoldierForm(b) : viewSoldier(b); break;
+    case 'counsel': v = b === 'new' ? viewCounselForm(null, c) : b ? viewCounselForm(b) : viewCounselList(); break;
+    case 'tasks': v = viewTasks(); break;
+    case 'perstat': v = viewPerstat(); break;
+    case 'more': v = viewMore(); break;
+    case 'profile': v = viewProfile(); break;
+    case 'account':
+      if (window.Cloud && Cloud.S.me && Cloud.S.me.uic && !Cloud.S.platoon && !Cloud.S.platoonsLoaded) Cloud.loadPlatoons().catch(e => { Cloud.S.platoonsLoaded = true; Cloud.S.error = Cloud.msg(e); });
+      v = viewAccount(); break;
+    case 'inbox': v = viewInbox(); break;
+    case 'chain': v = b === 'new' ? viewChainForm(null) : b ? viewChainForm(b) : viewChain(); break;
+    case 'note': v = viewNote(b === 'new' ? null : b); break;
+    default: v = viewHome();
+  }
+  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more'}[a] || (['roster','counsel','tasks','more'].includes(a) ? a : 'home');
+  document.querySelectorAll('nav.tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === tab));
+  $('#hdr').innerHTML = (v.back ? `<button class="btn ghost" data-back="${v.back}" style="font-size:17px">‹ Back</button>` : '') + `<h1>${esc(v.title)}</h1>` + (v.right || '');
+  $('#view').innerHTML = v.body;
+  document.title = v.title + ' · The Green Book';
+  const moreTab = document.querySelector('nav.tabs a[data-tab=more]'), n = window.Cloud ? Cloud.unread() : 0;
+  let bd = moreTab.querySelector('.badge');
+  if (n && !bd) { bd = document.createElement('span'); bd.className = 'badge'; moreTab.appendChild(bd); }
+  if (bd) { if (n) bd.textContent = n; else bd.remove(); }
+  if (scroll) window.scrollTo(0, 0);
+}
+function goBack(def){
+  if (!prevHash) return location.replace(def);
+  const here = location.hash;
+  history.back();
+  setTimeout(() => { if (location.hash === here) location.replace(def); }, 250);
+}
+window.addEventListener('hashchange', e => { prevHash = new URL(e.oldURL).hash || null; render(true); });
+
+// ---------- actions ----------
+function cloudAct(fn){
+  return async (el, e) => {
+    if (!window.Cloud) return toast('Online features are not available');
+    try { await fn(el, e); } catch (err) { toast(Cloud.msg(err)); }
+    render(false);
+  };
+}
+const acts = {
+  demo(){
+    const d = n => iso(new Date(Date.now() + n * DAY));
+    const mk = (o) => Object.assign({id: uid(), status:'Present'}, o);
+    const s = [
+      mk({rank:'SSG', last:'Rivera', first:'Marcus', position:'Squad Leader', squad:'1st SQD', mos:'11B', dob:d(-11000), ets:d(400), acft:512, acftDate:d(-40), weapon:'Expert', qualDate:d(-90), bodyComp:'Pass', phone:'555-0101'}),
+      mk({rank:'SGT', last:'Chen', first:'Alyssa', position:'Team Leader', squad:'1st SQD', mos:'11B', dob:(() => { const t = new Date(Date.now() + 5 * DAY); t.setFullYear(t.getFullYear() - 24); return iso(t); })(), ets:d(75), acft:468, acftDate:d(-200), weapon:'Sharpshooter', qualDate:d(-120)}),
+      mk({rank:'SPC', last:'Okafor', first:'David', position:'Automatic Rifleman', squad:'1st SQD', mos:'11B', status:'Leave', acft:430, acftDate:d(-30), weapon:'Marksman', qualDate:d(-400), profile:'Temporary', profileExp:d(6)}),
+      mk({rank:'PFC', last:'Lindqvist', first:'Emma', position:'Rifleman', squad:'2nd SQD', mos:'11B'})
+    ];
+    db.soldiers.push(...s);
+    db.counselings.push({id:uid(), sid:s[0].id, type:'Monthly', date:d(-20), summary:'Squad performance during field exercise.', followUp:d(10)},
+                        {id:uid(), sid:s[1].id, type:'Monthly', date:d(-45), summary:'Prep for promotion board.'});
+    db.tasks.push({id:uid(), title:'Turn in sensitive items inventory', due:d(2)}, {id:uid(), title:'Schedule ACFT retest', due:d(-1), sid:s[1].id});
+    save(); render(); toast('Sample data loaded');
+  },
+  delSoldier(el){
+    const s = getS(el.dataset.id);
+    if (!confirm(`Remove ${nm(s)} and all of their counselings?`)) return;
+    db.soldiers = db.soldiers.filter(x => x.id !== s.id);
+    db.counselings = db.counselings.filter(c => c.sid !== s.id);
+    db.tasks.forEach(t => { if (t.sid === s.id) t.sid = ''; });
+    save(); location.replace('#/roster'); toast('Soldier removed');
+  },
+  delCounsel(el){
+    if (!confirm('Delete this counseling?')) return;
+    db.counselings = db.counselings.filter(c => c.id !== el.dataset.id); save(); goBack('#/counsel'); toast('Deleted');
+  },
+  stop(el, e){ e.stopPropagation(); },
+  // ----- online actions (each one reports errors as a toast) -----
+  readItem: cloudAct(async el => { await Cloud.markRead(el.dataset.id); location.hash = '#/roster'; }),
+  markAllRead: cloudAct(async () => { await Cloud.markAllRead(); }),
+  signUp: cloudAct(async () => {
+    const o = readForm($('form[data-form=signin]'));
+    if (!o.email || !o.password) return toast('Enter an email and password');
+    if (o.password.length < 8) return toast('Password needs 8+ characters');
+    await Cloud.signUp(o.email, o.password); toast('Account created');
+  }),
+  resetPw: cloudAct(async () => {
+    const o = readForm($('form[data-form=signin]'));
+    if (!o.email) return toast('Type your email first');
+    await Cloud.resetPw(o.email); toast('Password reset email sent');
+  }),
+  signOut: cloudAct(async () => { if (confirm('Sign out of The Green Book? Your leader\'s book stays on this phone.')) await Cloud.signOut(); }),
+  joinUnit: cloudAct(async () => { await Cloud.joinUnit(); toast('Connected to your unit'); }),
+  leaveUnit: cloudAct(async () => { if (confirm('Leave this unit? You will be removed from your platoon and your shared profile deleted. Your leader\'s book on this phone is not affected.')) { await Cloud.leaveUnit(); toast('Left the unit'); } }),
+  joinPlatoon: cloudAct(async el => { await Cloud.joinPlatoon(el.dataset.id); toast('Joined. Your leaders were alerted'); }),
+  leavePlatoon: cloudAct(async () => { if (confirm('Leave this platoon?')) { await Cloud.leavePlatoon(); toast('Left the platoon'); } }),
+  deletePlatoon: cloudAct(async () => { if (confirm('Delete this platoon for everyone? Members will need to pick a platoon again.')) { await Cloud.deletePlatoon(); toast('Platoon deleted'); } }),
+  removeMember: cloudAct(async el => { if (confirm('Remove this soldier from the platoon? They will need to join again.')) await Cloud.removeMember(el.dataset.id); }),
+  makeLeader: cloudAct(async el => { const t = prompt('Their role', 'Platoon Leader'); if (t) await Cloud.makeLeader(el.dataset.id, t.trim()); }),
+  delChain(el){
+    if (!confirm('Remove this position?')) return;
+    db.chain = db.chain.filter(c => c.id !== el.dataset.id); save(); location.replace('#/chain');
+  },
+  delTask(el, e){ e.preventDefault(); db.tasks = db.tasks.filter(t => t.id !== el.dataset.id); save(); render(); },
+  clearDone(){ db.tasks = db.tasks.filter(t => !t.done); save(); render(); },
+  delNote(el){ if (!confirm('Delete this note?')) return; db.notes = db.notes.filter(n => n.id !== el.dataset.id); save(); location.replace('#/more'); },
+  allPresent(){ if (!confirm('Set every soldier to Present?')) return; db.soldiers.forEach(s => s.status = 'Present'); save(); render(); },
+  async sharePerstat(){
+    const text = perstatText();
+    if (navigator.share) { try { await navigator.share({text}); return; } catch (e) { if (e.name === 'AbortError') return; } }
+    try { await navigator.clipboard.writeText(text); toast('Report copied'); } catch (e) { prompt('Copy this report:', text); }
+  },
+  async exportData(){
+    const json = JSON.stringify({app:'leaderbook', v:1, exported:new Date().toISOString(), data:db}, null, 2);
+    const name = `greenbook-backup-${iso(new Date())}.json`;
+    const file = new File([json], name, {type:'application/json'});
+    if (navigator.canShare && navigator.canShare({files:[file]})) {
+      try { await navigator.share({files:[file], title:name}); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  },
+  importData(){ $('#importFile').click(); },
+  eraseAll(){
+    if (!confirm('Erase ALL Green Book data on this phone? This cannot be undone. Export a backup first if you need one.')) return;
+    if (!confirm('Are you sure? Everything will be deleted.')) return;
+    db = blank(); save(); location.replace('#/home'); render(); toast('All data erased');
+  }
+};
+
+const forms = {
+  soldier(f, o){
+    if (!o.last) return toast('Last name is required');
+    const id = f.dataset.id;
+    if (id) { Object.assign(getS(id), o); save(); goBack('#/soldier/' + id); toast('Saved'); }
+    else { const s = Object.assign({id: uid()}, o, {status: o.status || 'Present'}); db.soldiers.push(s); save(); location.replace('#/soldier/' + s.id); toast('Soldier added'); }
+  },
+  counsel(f, o){
+    if (!o.sid || !o.date) return toast('Soldier and date are required');
+    const id = f.dataset.id;
+    if (id) Object.assign(db.counselings.find(c => c.id === id), o);
+    else db.counselings.push(Object.assign({id: uid()}, o));
+    save(); goBack(f.dataset.back || '#/counsel'); toast('Counseling saved');
+  },
+  task(f, o){
+    if (!o.title) return;
+    db.tasks.push({id: uid(), title:o.title, due:o.due, sid:o.sid, done:false});
+    save(); render(); toast('Task added');
+  },
+  note(f, o){
+    const id = f.dataset.id;
+    if (id) Object.assign(db.notes.find(n => n.id === id), o, {updated: Date.now()});
+    else db.notes.push(Object.assign({id: uid(), updated: Date.now()}, o));
+    save(); goBack('#/more'); toast('Note saved');
+  },
+  profile(f, o){
+    if (!o.last) return toast('Last name is required');
+    o.uic = (o.uic || '').toUpperCase().replace(/\s+/g, '');
+    if (o.uic && !UIC_RE.test(o.uic)) return toast('UIC must be 6 letters/numbers');
+    db.profile = o; save(); goBack('#/more'); toast('Profile saved');
+    if (window.Cloud) Cloud.syncProfile().catch(() => {});
+  },
+  signin(f, o){
+    cloudAct(async () => {
+      if (!o.email || !o.password) return toast('Enter your email and password');
+      await Cloud.signIn(o.email, o.password); toast('Signed in');
+    })();
+  },
+  platoon(f, o){
+    if (!o.name) return;
+    cloudAct(async () => { await Cloud.createPlatoon(o.name, o.title || 'Platoon Sergeant'); toast('Platoon created'); })();
+  },
+  chain(f, o){
+    if (!o.role) return;
+    o.order = parseInt(o.order, 10) || 99;
+    const id = f.dataset.id;
+    if (id) Object.assign(db.chain.find(c => c.id === id), o);
+    else db.chain.push(Object.assign({id: uid()}, o));
+    save(); goBack('#/chain'); toast('Saved');
+  },
+  settings(f, o){
+    db.settings.counselor = o.counselor;
+    db.settings.counselDays = Math.max(1, parseInt(o.counselDays, 10) || 30);
+    save(); render(); toast('Settings saved');
+  }
+};
+
+// ---------- events ----------
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-act]');
+  if (a) { acts[a.dataset.act](a, e); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { e.preventDefault(); location.hash = g.dataset.go; return; }
+  const b = e.target.closest('[data-back]');
+  if (b) goBack(b.dataset.back);
+});
+document.addEventListener('submit', e => { e.preventDefault(); const f = e.target; forms[f.dataset.form] && forms[f.dataset.form](f, readForm(f)); });
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.dataset.status) { const s = getS(el.dataset.status); s.status = el.value; save(); render(); toast(`${nm(s)}: ${el.value}`); }
+  else if (el.dataset.task) { const t = db.tasks.find(x => x.id === el.dataset.task); t.done = el.checked; t.doneAt = Date.now(); save(); render(); }
+  else if (el.id === 'importFile' && el.files[0]) {
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const j = JSON.parse(r.result), d = j.data || j;
+        if (!Array.isArray(d.soldiers)) throw new Error('bad');
+        if (!confirm(`Restore backup with ${d.soldiers.length} soldiers? This replaces everything currently on this phone.`)) return;
+        db = normalize(d); save(); location.replace('#/home'); render(); toast('Backup restored');
+      } catch (err) { alert('That file is not a valid Green Book backup.'); }
+      el.value = '';
+    };
+    r.readAsText(el.files[0]);
+  }
+});
+document.addEventListener('input', e => {
+  if (e.target.id !== 'rq') return;
+  const q = e.target.value.toLowerCase().trim();
+  document.querySelectorAll('.grp').forEach(g => {
+    let any = false;
+    g.querySelectorAll('.row[data-s]').forEach(r => { const m = !q || r.dataset.s.includes(q); r.style.display = m ? '' : 'none'; any = any || m; });
+    g.style.display = any ? '' : 'none';
+  });
+});
+
+// ---------- home-screen icon ----------
+(function(){
+  const c = document.createElement('canvas'); c.width = c.height = 180; const x = c.getContext('2d');
+  x.fillStyle = '#2f3a24'; x.fillRect(0,0,180,180);
+  x.strokeStyle = '#c8b27a'; x.lineWidth = 10; x.lineJoin = 'round';
+  [[52,0],[74,0]].forEach(([y]) => { x.beginPath(); x.moveTo(42,y+20); x.lineTo(90,y-8); x.lineTo(138,y+20); x.stroke(); });
+  x.fillStyle = '#c8b27a'; x.font = 'bold 54px -apple-system, Helvetica, Arial'; x.textAlign = 'center'; x.fillText('GB', 90, 150);
+  $('#touchIcon').href = c.toDataURL('image/png');
+})();
+
+render(true);
