@@ -35,8 +35,8 @@ const SOLDIER_FIELDS = [
   {k:'ecName',l:'Emergency contact'},
   {k:'ecPhone',l:'Emergency phone',t:'tel'},
   {sec:'Readiness'},
-  {k:'acft',l:'ACFT score',t:'number'},
-  {k:'acftDate',l:'ACFT date',t:'date'},
+  {k:'acft',l:'AFT score',t:'number'},
+  {k:'acftDate',l:'AFT date',t:'date'},
   {k:'weapon',l:'Weapon qual',t:'select',o:['Expert','Sharpshooter','Marksman','Unqualified']},
   {k:'qualDate',l:'Qual date',t:'date'},
   {k:'bodyComp',l:'Body comp (AR 600-9)',t:'select',o:['Pass','Fail','Exempt']},
@@ -57,7 +57,7 @@ const HEADER_KEYS = ['rank','last','first','position','squad','status'];
 // ---------- storage ----------
 const DEFAULT_CHAIN = ['Battalion Commander','Battalion CSM','Company Commander','First Sergeant','Platoon Leader'];
 function blank(){
-  return {soldiers:[],counselings:[],tasks:[],notes:[],profile:{},chain:DEFAULT_CHAIN.map((r,i) => ({id:'c'+i, role:r, name:'', phone:'', order:i+1})),settings:{unit:'',counselDays:30}};
+  return {soldiers:[],counselings:[],tasks:[],notes:[],profile:{},me:{contacts:[]},chain:DEFAULT_CHAIN.map((r,i) => ({id:'c'+i, role:r, name:'', phone:'', order:i+1})),settings:{unit:'',counselDays:30}};
 }
 function normalize(d){
   const b = blank(); d = d || {};
@@ -67,6 +67,7 @@ function normalize(d){
     tasks: Array.isArray(d.tasks) ? d.tasks : [],
     notes: Array.isArray(d.notes) ? d.notes : [],
     profile: Object.assign({}, d.profile || {}),
+    me: Object.assign({}, d.me || {}, { contacts: Array.isArray(d.me && d.me.contacts) ? d.me.contacts : [] }),
     chain: Array.isArray(d.chain) ? d.chain : b.chain,
     settings: Object.assign(b.settings, d.settings || {})
   };
@@ -142,7 +143,7 @@ function alerts(){
     else { const d = daysSince(lc.date); if (d > cd) out.push({lvl:'red', t:n, sub:`Counseling overdue — last one ${d} days ago`, go}); }
     if (lc && lc.followUp) { const d = daysUntil(lc.followUp); if (d <= 7) out.push({lvl: d < 0 ? 'red' : 'amber', t:n, sub: d < 0 ? `Counseling follow-up ${-d} days past (${mil(lc.followUp)})` : `Counseling follow-up ${d === 0 ? 'today' : 'in ' + d + ' days'}`, go}); }
     if (s.ets) { const d = daysUntil(s.ets); if (d >= 0 && d <= 120) out.push({lvl: d <= 60 ? 'red' : 'amber', t:n, sub:`ETS in ${d} days (${mil(s.ets)})`, go}); }
-    if (!s.acftDate) missing.push('ACFT'); else { const d = daysSince(s.acftDate); if (d > 180) out.push({lvl:'red', t:n, sub:`ACFT is ${d} days old`, go}); }
+    if (!s.acftDate) missing.push('AFT'); else { const d = daysSince(s.acftDate); if (d > 180) out.push({lvl:'red', t:n, sub:`AFT is ${d} days old`, go}); }
     if (!s.qualDate) missing.push('weapon qual'); else { const d = daysSince(s.qualDate); if (d > 365) out.push({lvl:'red', t:n, sub:`Weapon qual is ${d} days old`, go}); }
     if (s.bodyComp === 'Fail') out.push({lvl:'red', t:n, sub:'Failed body composition', go});
     if (s.profile && s.profile !== 'None' && s.profileExp) { const d = daysUntil(s.profileExp); if (d < 0) out.push({lvl:'red', t:n, sub:`Profile expired ${mil(s.profileExp)}`, go}); else if (d <= 14) out.push({lvl:'amber', t:n, sub:`Profile expires in ${d} days`, go}); }
@@ -200,7 +201,7 @@ function fmtVal(f, v, s){
     let extra = '';
     if (f.k === 'dob') extra = ` · age ${age(v)}`;
     else if (f.k === 'ets' || f.k === 'profileExp') { const d = daysUntil(v); extra = d >= 0 ? ` · in ${d} days` : ` · ${-d} days ago`; }
-    else if (['acftDate','qualDate','bodyCompDate','arrived'].includes(f.k)) extra = ` · ${daysSince(v)} days ago`;
+    else if (['acftDate','aftDate','qualDate','bodyCompDate','arrived','pha'].includes(f.k)) extra = ` · ${daysSince(v)} days ago`;
     return esc(mil(v)) + `<span style="color:var(--mut)">${extra}</span>`;
   }
   if (f.t === 'tel') return `<a href="tel:${esc(v.replace(/[^\d+]/g,''))}">${esc(v)}</a>`;
@@ -485,7 +486,7 @@ function profileComplete(){ return REQUIRED.every(k => String(db.profile[k] || '
 // on a new phone the profile is restored from the online copy.
 function claimProfile(){
   const C = window.Cloud, u = C.S.user.uid;
-  if (db.profile.uid && db.profile.uid !== u) { db.profile = {}; db.settings.counselor = ''; save(); }
+  if (db.profile.uid && db.profile.uid !== u) { db.profile = {}; db.me = { contacts: [] }; db.settings.counselor = ''; save(); }   // a different account never inherits someone's private details
   const me = C.S.me;
   if (me) for (const k of ['rank','first','last','position','mos','phone','milEmail','email','uic']) if (!db.profile[k] && me[k]) db.profile[k] = me[k];
   if (db.profile.uid !== u) { db.profile.uid = u; save(); }
@@ -514,6 +515,124 @@ window.onCloudChange = () => {
   if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
   render(false);
 };
+// ---------- "I Love Me": each person's own deeper record. Private, saved on this phone only. ----------
+const ME_SECTIONS = [
+  {id:'personal', title:'Personal', fields:[
+    {k:'dob', l:'Date of birth', t:'date'},
+    {k:'blood', l:'Blood type', t:'select', o:['A+','A-','B+','B-','AB+','AB-','O+','O-']},
+    {k:'address', l:'Home address', t:'area'}]},
+  {id:'contacts', title:'Emergency contacts', special:true},
+  {id:'family', title:'Family', fields:[
+    {k:'marital', l:'Marital status', t:'select', o:['Single','Married','Divorced','Separated','Widowed']},
+    {k:'spouse', l:'Spouse'},
+    {k:'spousePhone', l:'Spouse phone', t:'tel'},
+    {k:'children', l:'Children (names and ages)', t:'area'},
+    {k:'familyNotes', l:'Other dependents / family notes', t:'area'}]},
+  {id:'service', title:'Service dates', fields:[
+    {k:'basd', l:'Entered service (BASD)', t:'date'},
+    {k:'dor', l:'Date of rank', t:'date'},
+    {k:'arrived', l:'Arrived at this unit', t:'date'},
+    {k:'ets', l:'ETS', t:'date'}]},
+  {id:'mos', title:'MOS & skills', fields:[
+    {k:'pmos', l:'Primary MOS'},
+    {k:'skill', l:'Skill level', t:'select', o:['10','20','30','40','50']},
+    {k:'amos', l:'Additional MOS / ASI / SQI', t:'area'},
+    {k:'certs', l:'Certifications & licenses', t:'area'}]},
+  {id:'fitness', title:'Fitness & weapons', fields:[
+    {k:'aft', l:'AFT total score', t:'number'},
+    {k:'aftDate', l:'AFT date', t:'date'},
+    {k:'height', l:'Height (inches)', t:'number'},
+    {k:'weight', l:'Weight (lbs)', t:'number'},
+    {k:'bodyComp', l:'Body composition (AR 600-9)', t:'select', o:['Pass','Fail','Exempt']},
+    {k:'bodyCompDate', l:'Body composition date', t:'date'},
+    {k:'weaponType', l:'Weapon', ph:'e.g. M4, M17'},
+    {k:'weapon', l:'Qualification', t:'select', o:['Expert','Sharpshooter','Marksman','Unqualified']},
+    {k:'weaponScore', l:'Score', t:'number'},
+    {k:'qualDate', l:'Qualification date', t:'date'}]},
+  {id:'medical', title:'Medical readiness', fields:[
+    {k:'profile', l:'Physical profile', t:'select', o:['None','Temporary','Permanent']},
+    {k:'profileNote', l:'Profile limits (short)', ph:'e.g. no running'},
+    {k:'profileExp', l:'Profile expires', t:'date'},
+    {k:'medpros', l:'MEDPROS', t:'select', o:['Green','Amber','Red']},
+    {k:'dental', l:'Dental class', t:'select', o:['1','2','3','4']},
+    {k:'pha', l:'Last health assessment (PHA)', t:'date'}]},
+  {id:'career', title:'Education, awards & goals', fields:[
+    {k:'schools', l:'Military schools & courses', t:'area'},
+    {k:'civEd', l:'Civilian education', t:'area'},
+    {k:'awards', l:'Awards & decorations', t:'area'},
+    {k:'goals', l:'Goals', t:'area'}]},
+  {id:'notes', title:'Private notes', fields:[{k:'notes', l:'Notes to myself', t:'area'}]}
+];
+const CONTACT_FIELDS = [
+  {k:'name', l:'Name', req:1},
+  {k:'relation', l:'Relationship', t:'select', o:['Spouse','Parent','Sibling','Child','Grandparent','Friend','Other'], req:1},
+  {k:'phone', l:'Phone', t:'tel', req:1, ac:'off'},
+  {k:'phone2', l:'Second phone', t:'tel'},
+  {k:'email', l:'Email', t:'email'},
+  {k:'primary', l:'Primary next of kin', t:'select', o:['Yes','No']},
+  {k:'address', l:'Address', t:'area'}
+];
+function span(iso0){
+  const a = pd(iso0), t = today(); let m = (t.getFullYear() - a.getFullYear()) * 12 + (t.getMonth() - a.getMonth());
+  if (t.getDate() < a.getDate()) m--;
+  if (m < 0) return ''; const y = Math.floor(m / 12);
+  return (y ? y + ' yr ' : '') + (m % 12) + ' mo';
+}
+function meAlerts(){
+  const m = db.me, out = [], go = id => '#/me/edit/' + id;
+  if (!db.me.contacts.length) out.push({lvl:'amber', t:'Emergency contacts', sub:'No emergency contact on file', go:'#/me/contact/new'});
+  if (m.ets) { const d = daysUntil(m.ets); if (d < 0) out.push({lvl:'red', t:'ETS', sub:`Date passed ${-d} days ago (${mil(m.ets)})`, go:go('service')}); else if (d <= 180) out.push({lvl: d <= 90 ? 'red' : 'amber', t:'ETS', sub:`In ${d} days (${mil(m.ets)})`, go:go('service')}); }
+  if (!m.aftDate) out.push({lvl:'amber', t:'AFT', sub:'No AFT recorded', go:go('fitness')});
+  else { const d = daysSince(m.aftDate); if (d > 180) out.push({lvl:'red', t:'AFT', sub:`Last AFT was ${d} days ago`, go:go('fitness')}); }
+  if (!m.qualDate) out.push({lvl:'amber', t:'Weapon qualification', sub:'No qualification recorded', go:go('fitness')});
+  else { const d = daysSince(m.qualDate); if (d > 365) out.push({lvl:'red', t:'Weapon qualification', sub:`Last qualified ${d} days ago`, go:go('fitness')}); }
+  if (m.bodyComp === 'Fail') out.push({lvl:'red', t:'Body composition', sub:'Marked as failed', go:go('fitness')});
+  if (m.profile && m.profile !== 'None' && m.profileExp) { const d = daysUntil(m.profileExp); if (d < 0) out.push({lvl:'red', t:'Physical profile', sub:`Expired ${mil(m.profileExp)}`, go:go('medical')}); else if (d <= 30) out.push({lvl:'amber', t:'Physical profile', sub:`Expires in ${d} days`, go:go('medical')}); }
+  if (m.pha) { const d = daysSince(m.pha); if (d > 365) out.push({lvl:'amber', t:'Health assessment (PHA)', sub:`Last one was ${d} days ago`, go:go('medical')}); }
+  if (m.medpros === 'Red') out.push({lvl:'red', t:'MEDPROS', sub:'Status is red', go:go('medical')});
+  if (m.dob) { const d = nextBday(m.dob); if (d <= 7) out.push({lvl:'blue', t:'Birthday', sub: d === 0 ? 'Today!' : `In ${d} days`, go:go('personal')}); }
+  const order = {red:0, amber:1, blue:2};
+  return out.sort((a,b) => order[a.lvl] - order[b.lvl]);
+}
+function viewMe(){
+  const p = db.profile, m = db.me;
+  let body = `<div class="card hero"><div class="nm">${esc([p.rank, p.first, p.last].filter(Boolean).join(' ') || 'Me')}</div>
+    <div class="ps">${esc([p.position, p.mos, p.unit].filter(Boolean).join(' · ') || 'Basic profile')}</div>
+    <div class="qa"><button class="btn" data-go="#/profile">Edit basic profile</button></div></div>
+    <p class="note" style="margin:10px 4px 0">Private to you. Saved on this phone only, never shared with your unit, and included in your backup.</p>`;
+  const al = meAlerts();
+  if (al.length) body += `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRow).join('')}</div>`;
+  for (const sec of ME_SECTIONS) {
+    if (sec.special) {
+      body += `<h2>${esc(sec.title)} <button class="btn" data-go="#/me/contact/new">+ Add</button></h2>`;
+      body += m.contacts.length ? `<div class="list">${m.contacts.map(c => `<button class="row" data-go="#/me/contact/${c.id}"><div class="main"><b>${esc(c.name)}${c.primary === 'Yes' ? ' ★' : ''}</b><div class="sub">${esc([c.relation, c.phone].filter(Boolean).join(' · '))}</div></div>${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}" data-act="stop">Call</a>` : ''}<span class="chev">›</span></button>`).join('')}</div>` : empty('No emergency contacts yet. Add at least two.');
+      continue;
+    }
+    const rows = [];
+    for (const f of sec.fields) { const v = m[f.k]; if (v) rows.push(`<div><dt>${esc(f.l)}</dt><dd>${fmtVal(f, v)}</dd></div>`); }
+    if (sec.id === 'service') {
+      if (m.basd && span(m.basd)) rows.push(`<div><dt>Time in service</dt><dd>${esc(span(m.basd))}</dd></div>`);
+      if (m.dor && span(m.dor)) rows.push(`<div><dt>Time in grade</dt><dd>${esc(span(m.dor))}</dd></div>`);
+    }
+    body += `<h2>${esc(sec.title)} <button class="btn" data-go="#/me/edit/${sec.id}">Edit</button></h2>` + (rows.length ? `<div class="card kv">${rows.join('')}</div>` : empty('Nothing added yet.'));
+  }
+  return {title:'I Love Me', body};
+}
+function viewMeEdit(sid){
+  const sec = ME_SECTIONS.find(s => s.id === sid && !s.special); if (!sec) return notFound();
+  const body = `<form data-form="mesec" data-sid="${sid}"><div class="card form" style="margin-top:14px">${sec.fields.map(f => field(f, db.me[f.k])).join('')}</div>
+    <button class="btn pri block" type="submit">Save</button></form>`;
+  return {title:sec.title, back:'#/me', body};
+}
+function viewContactForm(id){
+  const c = id ? db.me.contacts.find(x => x.id === id) : {primary: db.me.contacts.length ? 'No' : 'Yes'};
+  if (!c) return notFound();
+  const body = `<form data-form="mecontact" data-id="${id || ''}"><div class="card form" style="margin-top:14px">${CONTACT_FIELDS.map(f => field(f, c[f.k])).join('')}</div>
+    <button class="btn pri block" type="submit">Save</button>
+    ${id ? `<button class="btn danger block" type="button" data-act="delContact" data-id="${id}">Delete contact</button>` : ''}</form>`;
+  return {title: id ? c.name : 'New Contact', back:'#/me', body};
+}
+
 // ---------- unit directory: basic profiles of everyone connected to the same UIC ----------
 function peopleSorted(){
   return [...(window.Cloud ? Cloud.S.people : [])].sort((a,b) => rankIdx(b.rank) - rankIdx(a.rank) || (a.last||'').localeCompare(b.last||''));
@@ -636,13 +755,14 @@ function render(scroll){
       if (window.Cloud && Cloud.S.me && Cloud.S.me.uic && !Cloud.S.platoon && !Cloud.S.platoonsLoaded) Cloud.loadPlatoons().catch(e => { Cloud.S.platoonsLoaded = true; Cloud.S.error = Cloud.msg(e); });
       v = viewAccount(); break;
     case 'inbox': v = viewInbox(); break;
+    case 'me': v = b === 'edit' ? viewMeEdit(c) : b === 'contact' ? viewContactForm(c === 'new' ? null : c) : viewMe(); break;
     case 'unit': v = viewUnit(); break;
     case 'person': v = viewPerson(b); break;
     case 'chain': v = b === 'new' ? viewChainForm(null) : b ? viewChainForm(b) : viewChain(); break;
     case 'note': v = viewNote(b === 'new' ? null : b); break;
     default: v = viewHome();
   }
-  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more', unit:'more', person:'more'}[a] || (['roster','counsel','tasks','more'].includes(a) ? a : 'home');
+  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more', unit:'more', person:'more'}[a] || (['roster','counsel','tasks','me','more'].includes(a) ? a : 'home');
   document.querySelectorAll('nav.tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === tab));
   $('#hdr').innerHTML = (v.back ? `<button class="btn ghost" data-back="${v.back}" style="font-size:17px">‹ Back</button>` : '') + `<h1>${esc(v.title)}</h1>` + (v.right || '');
   $('#view').innerHTML = v.body;
@@ -684,7 +804,7 @@ const acts = {
     db.soldiers.push(...s);
     db.counselings.push({id:uid(), sid:s[0].id, type:'Monthly', date:d(-20), summary:'Squad performance during field exercise.', followUp:d(10)},
                         {id:uid(), sid:s[1].id, type:'Monthly', date:d(-45), summary:'Prep for promotion board.'});
-    db.tasks.push({id:uid(), title:'Turn in sensitive items inventory', due:d(2)}, {id:uid(), title:'Schedule ACFT retest', due:d(-1), sid:s[1].id});
+    db.tasks.push({id:uid(), title:'Turn in sensitive items inventory', due:d(2)}, {id:uid(), title:'Schedule AFT retest', due:d(-1), sid:s[1].id});
     save(); render(); toast('Sample data loaded');
   },
   delSoldier(el){
@@ -700,6 +820,10 @@ const acts = {
     db.counselings = db.counselings.filter(c => c.id !== el.dataset.id); save(); goBack('#/counsel'); toast('Deleted');
   },
   stop(el, e){ e.stopPropagation(); },
+  delContact(el){
+    if (!confirm('Delete this emergency contact?')) return;
+    db.me.contacts = db.me.contacts.filter(c => c.id !== el.dataset.id); save(); goBack('#/me'); toast('Deleted');
+  },
   // ----- online actions (each one reports errors as a toast) -----
   readItem: cloudAct(async el => { await Cloud.markRead(el.dataset.id); location.hash = '#/roster'; }),
   markAllRead: cloudAct(async () => { await Cloud.markAllRead(); }),
@@ -786,6 +910,15 @@ const forms = {
     if (window.Cloud) Cloud.syncProfile().catch(() => {});
   },
   gate(f, o){ gateSubmit(o); },
+  mesec(f, o){ Object.assign(db.me, o); save(); goBack('#/me'); toast('Saved'); },
+  mecontact(f, o){
+    if (!o.name || !o.phone) return toast('Name and phone are required');
+    const id = f.dataset.id;
+    if (o.primary === 'Yes') db.me.contacts.forEach(c => { c.primary = 'No'; });   // only one primary contact
+    if (id) Object.assign(db.me.contacts.find(c => c.id === id), o);
+    else db.me.contacts.push(Object.assign({id: uid()}, o));
+    save(); goBack('#/me'); toast('Contact saved');
+  },
   setup(f, o){
     const msg = t => { const el = $('#setupMsg'); if (el) el.textContent = t; };
     const missing = REQUIRED.filter(k => !String(o[k] || '').trim());
