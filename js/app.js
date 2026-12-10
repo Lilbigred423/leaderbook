@@ -67,7 +67,7 @@ function normalize(d){
     tasks: Array.isArray(d.tasks) ? d.tasks : [],
     notes: Array.isArray(d.notes) ? d.notes : [],
     profile: Object.assign({}, d.profile || {}),
-    me: Object.assign({}, d.me || {}, { contacts: Array.isArray(d.me && d.me.contacts) ? d.me.contacts : [] }),
+    me: Object.assign({}, d.me || {}, { contacts: Array.isArray(d.me && d.me.contacts) ? d.me.contacts : [] }),   // me.share = which sections leaders may see
     chain: Array.isArray(d.chain) ? d.chain : b.chain,
     settings: Object.assign(b.settings, d.settings || {})
   };
@@ -76,7 +76,10 @@ function normalize(d){
 }
 function load(){ try { return normalize(JSON.parse(localStorage.getItem(KEY) || '{}')); } catch(e){ return blank(); } }
 let db = load();
-window.db_profile = () => db.profile;   // lets js/cloud.js read the profile
+// Lets js/cloud.js read the profile. It sees nothing until the profile on this phone belongs to the signed-in account,
+// so a different person signing in on the same phone never publishes the previous person's details.
+const mineHere = () => !!(window.Cloud && Cloud.S.user && db.profile.uid === Cloud.S.user.uid);
+window.db_profile = () => mineHere() ? db.profile : {};
 function save(){
   try { localStorage.setItem(KEY, JSON.stringify(db)); }
   catch (e) { setTimeout(() => toast('Warning: could not save on this device'), 1900); }
@@ -237,6 +240,7 @@ function viewSoldier(id){
     rows.push(`<div><dt>${esc(f.l)}</dt><dd>${fmtVal(f, v, s)}</dd></div>`);
   }
   flush();
+  if (s.cloudUid) body += sharedBlock(s.cloudUid);
   body += `<button class="btn block" data-go="#/soldier/${id}/edit">Edit soldier</button>`;
   return {title: nm(s), back:'#/roster', right: btn('Edit', `#/soldier/${id}/edit`), body};
 }
@@ -354,6 +358,8 @@ function accountSummary(){
   const C = window.Cloud; if (!C) return 'Online features unavailable';
   const s = C.S; if (!s.ready) return 'Connecting…'; if (!s.user) return 'Not signed in';
   if (!s.me || !s.me.uic) return 'Signed in · not connected to a unit';
+  if (s.access === 'pending') return `UIC ${s.me.uic} · waiting for approval`;
+  if (s.access !== 'approved') return `UIC ${s.me.uic} · not in unit`;
   return `UIC ${s.me.uic}` + (s.platoon ? ' · ' + s.platoon.name : ' · pick a platoon');
 }
 function viewAccount(){
@@ -379,12 +385,18 @@ function viewAccount(){
   if (!s.me || !s.me.uic) {
     body += `<h2>Connect to your unit</h2><div class="card">`;
     if (!p.last || !uic) body += `<p class="note" style="margin-top:0">First add your name and UIC to your profile.</p><button class="btn pri block" data-go="#/profile">Open My Profile</button>`;
-    else body += `<p class="note" style="margin-top:0">Your profile says <b>${esc(nm(p))}</b>, UIC <b>${esc(uic)}</b>. Connecting shares your profile with the unit. If nobody has used this UIC yet, you become its administrator.</p><button class="btn pri block" data-act="joinUnit">Connect to UIC ${esc(uic)}</button>`;
+    else body += `<p class="note" style="margin-top:0">Your profile says <b>${esc(nm(p))}</b>, UIC <b>${esc(uic)}</b>. This sends a join request to the unit's leadership. Once approved, everyone in the unit can see your basic profile. If nobody has used this UIC yet, you start the unit, and the app owner verifies it first.</p><button class="btn pri block" data-act="joinUnit">Request to join ${esc(uic)}</button>`;
     body += `</div>`;
+  } else if (s.access !== 'approved') {
+    if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile UIC (<b>${esc(uic)}</b>) is different from the unit you asked to join (<b>${esc(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${esc(uic)}</button></div>`;
+    if (s.access === 'pending') body += `<h2>Waiting for approval <small>${esc(s.me.uic)}</small></h2><div class="card"><p class="note" style="margin-top:0">Your request was sent to the leaders of unit <b>${esc(s.me.uic)}</b>. This screen updates when one of them approves you. Nothing in the unit is visible until then.</p></div>`;
+    else body += `<h2>Not in unit <small>${esc(s.me.uic)}</small></h2><div class="card"><p class="note" style="margin-top:0">You are not in unit <b>${esc(s.me.uic)}</b>. You may have been removed, or the request was not approved. Check the UIC with your leaders.</p><button class="btn pri block" data-act="joinUnit">Request again</button></div>`;
+    body += `<button class="btn danger block" data-act="leaveUnit" style="margin-top:22px">${s.access === 'pending' ? 'Cancel request' : 'Clear unit'}</button>`;
   } else {
     if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile UIC (<b>${esc(uic)}</b>) is different from the unit you are connected to (<b>${esc(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${esc(uic)}</button></div>`;
-    body += `<h2>Unit <small>${esc(s.me.uic)}${s.unit && s.unit.adminUid === s.user.uid ? ' · administrator' : ''}</small></h2>`;
-    if (!s.platoon) {
+    body += `<h2>Unit <small>${esc(s.me.uic)}${C.isUnitLeader() ? ' · unit leadership' : ''}</small></h2>`;
+    if (s.unit && !s.unit.verified) body += `<div class="card note a">Unit ${esc(s.me.uic)} is waiting for the app owner to verify it. Until then nobody else can join and platoons cannot be created.</div>`;
+    if (!s.platoon && s.unit && s.unit.verified) {
       if (!s.platoonsLoaded) body += empty('Loading platoons…');
       else body += s.platoons.length ? `<div class="list">${s.platoons.map(pl => `<div class="row"><div class="main"><b>${esc(pl.name)}</b><div class="sub">${esc(Object.values(pl.leaderInfo || {}).join(' · ') || 'No leaders listed')}</div></div><button class="btn pri" data-act="joinPlatoon" data-id="${pl.id}">Join</button></div>`).join('')}</div>` : empty('No platoons yet. Create the first one below.');
       body += `<h2>Create a platoon</h2><form data-form="platoon" class="card form">
@@ -392,7 +404,7 @@ function viewAccount(){
         ${field({k:'title', l:'Your role', t:'select', o:['Platoon Sergeant','Platoon Leader','Other leader']}, 'Platoon Sergeant')}
         <p class="note">You become a leader of this platoon. Anyone who joins it will alert you, and their profile will appear on your roster.</p>
         <button class="btn pri block" type="submit">Create platoon</button></form>`;
-    } else {
+    } else if (s.platoon) {
       const pl = s.platoon, lead = C.isLeader();
       body += `<h2>Your platoon</h2><div class="card"><div style="font-size:20px;font-weight:700">${esc(pl.name)}</div><div class="note">${esc(Object.values(pl.leaderInfo || {}).join(' · '))}</div>
         <p class="note">${lead ? 'You are a leader here. New members alert you and appear on your Roster automatically.' : 'The platoon leaders were alerted when you joined.'}</p></div>`;
@@ -407,6 +419,31 @@ function viewAccount(){
   }
   body += `<button class="btn block" data-act="signOut" style="margin-top:22px">Sign out</button>`;
   return {title:'Account & Unit', back, body};
+}
+// ---------- Unit Leadership: approve joiners, manage the leadership group, remove people ----------
+function viewLeadership(){
+  const C = window.Cloud, s = C && C.S;
+  if (!s || !C.isUnitLeader()) return {title:'Unit Leadership', back:'#/more', body: `<div style="margin-top:14px">${empty('Only Unit Leadership can open this. Leadership starts working once the app owner has verified your unit.')}</div>`};
+  const me = s.user.uid, leaders = s.unit.leaders || [], info = s.unit.leaderInfo || {};
+  let body = `<p class="note" style="margin:14px 4px 0">Any one leader can approve or deny a request. Leaders are alerted when the group changes.</p>`;
+  body += `<h2>Join requests <small>${s.requests.length}</small></h2>` + (s.requests.length ? `<div class="list">${s.requests.map(r => `<div class="row"><div class="main"><b>${esc(nm(r))}${r.first ? ', ' + esc(r.first) : ''}</b><div class="sub">${esc([r.mos, r.phone, r.milEmail].filter(Boolean).join(' · ') || 'No details')}</div></div><button class="btn pri" data-act="approve" data-id="${esc(r.uid)}">Approve</button><button class="btn danger" data-act="deny" data-id="${esc(r.uid)}">Deny</button></div>`).join('')}</div>` : empty('No one is waiting.'));
+  body += `<h2>Leadership group <small>${leaders.length}</small></h2><div class="list">${leaders.map(u => `<div class="row"><div class="main"><b>${esc(info[u] || 'Leader')}${u === me ? ' (you)' : ''}</b></div>${leaders.length > 1 ? `<button class="btn danger" data-act="removeLeader" data-id="${esc(u)}">Remove</button>` : ''}</div>`).join('')}</div>`;
+  const cand = s.people.filter(p => !leaders.includes(p.uid));
+  if (cand.length) body += `<h2>Add to leadership</h2><div class="list">${cand.map(p => `<div class="row"><div class="main"><b>${esc(nm(p))}${p.first ? ', ' + esc(p.first) : ''}</b><div class="sub">${esc(p.position || p.platoonName || '')}</div></div><button class="btn" data-act="addLeader" data-id="${esc(p.uid)}">Add</button></div>`).join('')}</div>`;
+  const stale = C.inactive();
+  body += `<h2>Not active in ${C.INACTIVE_DAYS}+ days <small>${stale.length}</small></h2>` + (stale.length ? `<div class="list">${stale.map(p => `<div class="row"><div class="main"><b>${esc(nm(p))}${p.first ? ', ' + esc(p.first) : ''}</b><div class="sub">Last seen ${esc(when(p.lastActiveMs))}</div></div>${leaders.includes(p.uid) ? '' : `<button class="btn danger" data-act="removeFromUnit" data-id="${esc(p.uid)}">Remove</button>`}</div>`).join('')}</div>` : empty('Everyone has been active.'));
+  const others = s.people.filter(p => !leaders.includes(p.uid) && p.uid !== me && !stale.includes(p));
+  if (others.length) body += `<h2>Remove someone</h2><div class="list">${others.map(p => `<div class="row"><div class="main"><b>${esc(nm(p))}${p.first ? ', ' + esc(p.first) : ''}</b></div><button class="btn danger" data-act="removeFromUnit" data-id="${esc(p.uid)}">Remove</button></div>`).join('')}</div>`;
+  body += `<h2>Activity log</h2>` + (s.log.length ? `<div class="list">${s.log.map(l => `<div class="row"><div class="main"><b>${esc(l.text)}</b><div class="sub">${esc(l.by || '')} · ${esc(when(l.atMs))}</div></div></div>`).join('')}</div>` : empty('Nothing yet.'));
+  return {title:'Unit Leadership', back:'#/more', body};
+}
+// ---------- App owner: verify brand-new units ----------
+function viewOwner(){
+  const C = window.Cloud, s = C && C.S;
+  if (!s || !s.isOwner) return {title:'Owner', back:'#/more', body: `<div style="margin-top:14px">${empty('Not available.')}</div>`};
+  const body = `<p class="note" style="margin:14px 4px 0">A new unit is verified once. Confirm with someone you know in that unit that the person who created it really belongs there, then verify it.</p>
+    <h2>Units waiting <small>${s.unverified.length}</small></h2>` + (s.unverified.length ? `<div class="list">${s.unverified.map(u => `<div class="row"><div class="main"><b>${esc(u.uic)}</b><div class="sub">${esc(Object.values(u.leaderInfo || {}).join(' · ') || 'Unknown')}</div></div><button class="btn pri" data-act="verifyUnit" data-id="${esc(u.uic)}">Verify</button><button class="btn danger" data-act="rejectUnit" data-id="${esc(u.uic)}">Reject</button></div>`).join('')}</div>` : empty('No units are waiting.'));
+  return {title:'Owner', back:'#/more', body};
 }
 function viewInbox(){
   const C = window.Cloud, items = C ? C.S.inbox : [];
@@ -572,6 +609,47 @@ const CONTACT_FIELDS = [
   {k:'primary', l:'Primary next of kin', t:'select', o:['Yes','No']},
   {k:'address', l:'Address', t:'area'}
 ];
+// Which I Love Me sections go to the soldier's platoon leaders. Emergency contacts and service dates start on. Private notes never leave the phone.
+const shareOn = id => id !== 'notes' && !!Object.assign({contacts:true, service:true}, db.me.share)[id];
+window.db_shared = () => {
+  const o = {}; if (!mineHere()) return null;   // not this person's phone data yet: share nothing, change nothing
+  for (const sec of ME_SECTIONS) {
+    if (!shareOn(sec.id)) continue;
+    if (sec.special) {
+      const cs = db.me.contacts.map(c => { const x = {}; CONTACT_FIELDS.forEach(f => { if (c[f.k]) x[f.k] = c[f.k]; }); return x; });
+      if (cs.length) o.contacts = cs;
+    } else {
+      const v = {}; sec.fields.forEach(f => { if (db.me[f.k]) v[f.k] = db.me[f.k]; });
+      if (Object.keys(v).length) o[sec.id] = v;
+    }
+  }
+  return o;
+};
+const syncShare = () => { if (window.Cloud && Cloud.syncShared) Cloud.syncShared().catch(() => {}); };
+function viewMeShare(){
+  const C = window.Cloud, inPlatoon = !!(C && C.S.platoon);
+  const secs = ME_SECTIONS.filter(s => s.id !== 'notes');
+  const body = `<p class="note" style="margin:14px 4px 0">${inPlatoon ? `Your platoon leaders (${esc(C.S.platoon.name)}) can see only the sections you turn on. Turning one off removes it from the shared copy right away.` : 'You are not in a platoon yet. Nothing is shared until you join one. Then only your platoon leaders can see the sections you turn on.'} Private notes never leave this phone.</p>
+    <form data-form="meshare"><div class="card form" style="margin-top:14px">${secs.map(s => field({k:s.id, l:s.title, t:'select', o:['Share','Do not share']}, shareOn(s.id) ? 'Share' : 'Do not share')).join('')}</div>
+    <button class="btn pri block" type="submit">Save</button></form>`;
+  return {title:'Sharing', back:'#/me', body};
+}
+// The leader's view of what one soldier chose to share.
+function sharedBlock(cloudUid){
+  const sh = window.Cloud && Cloud.S.shared && Cloud.S.shared[cloudUid]; if (!sh || !sh.sections) return '';
+  let out = '';
+  for (const sec of ME_SECTIONS) {
+    const d = sh.sections[sec.special ? 'contacts' : sec.id]; if (!d) continue;
+    if (sec.special) {
+      out += `<h2>${esc(sec.title)}</h2><div class="list">${d.map(c => `<div class="row"><div class="main"><b>${esc(c.name || '')}${c.primary === 'Yes' ? ' ★' : ''}</b><div class="sub">${esc([c.relation, c.phone, c.phone2].filter(Boolean).join(' · '))}</div></div>${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">Call</a>` : ''}</div>`).join('')}</div>`;
+    } else {
+      const rows = sec.fields.filter(f => d[f.k]).map(f => `<div><dt>${esc(f.l)}</dt><dd>${fmtVal(f, d[f.k])}</dd></div>`);
+      if (rows.length) out += `<h2>${esc(sec.title)}</h2><div class="card kv">${rows.join('')}</div>`;
+    }
+  }
+  return out ? `<h2 style="margin-top:22px">Shared by ${esc(nm(getS_cloud(cloudUid)))} <small>I Love Me</small></h2><p class="note" style="margin:0 4px">Only the sections this soldier chose to share. Updated ${esc(when(sh.updatedMs))}.</p>${out}` : '';
+}
+const getS_cloud = u => db.soldiers.find(x => x.cloudUid === u) || {};
 function span(iso0){
   const a = pd(iso0), t = today(); let m = (t.getFullYear() - a.getFullYear()) * 12 + (t.getMonth() - a.getMonth());
   if (t.getDate() < a.getDate()) m--;
@@ -599,7 +677,8 @@ function viewMe(){
   let body = `<div class="card hero"><div class="nm">${esc([p.rank, p.first, p.last].filter(Boolean).join(' ') || 'Me')}</div>
     <div class="ps">${esc([p.position, p.mos, p.unit].filter(Boolean).join(' · ') || 'Basic profile')}</div>
     <div class="qa"><button class="btn" data-go="#/profile">Edit basic profile</button></div></div>
-    <p class="note" style="margin:10px 4px 0">Private to you. Saved on this phone only, never shared with your unit, and included in your backup.</p>`;
+    <p class="note" style="margin:10px 4px 0">Saved on this phone and included in your backup. Your unit never sees it. Your platoon leaders see only the sections you choose to share.</p>
+    <button class="row" data-go="#/me/share" style="margin-top:10px"><div class="main"><b>Sharing with platoon leaders</b><div class="sub">${esc(ME_SECTIONS.filter(s => s.id !== 'notes' && shareOn(s.id)).map(s => s.title).join(', ') || 'Nothing shared')}</div></div><span class="chev">›</span></button>`;
   const al = meAlerts();
   if (al.length) body += `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRow).join('')}</div>`;
   for (const sec of ME_SECTIONS) {
@@ -639,7 +718,7 @@ function peopleSorted(){
 }
 function viewUnit(){
   const s = window.Cloud && Cloud.S;
-  if (!s || !s.me || !s.me.uic) return {title:'Unit Directory', back:'#/more', body: `<div style="margin-top:14px">${empty('Connect to your unit first.<br><br><button class="btn pri" data-go="#/account">Account &amp; Unit</button>')}</div>`};
+  if (!s || s.access !== 'approved') return {title:'Unit Directory', back:'#/more', body: `<div style="margin-top:14px">${empty('You need to be approved into a unit first.<br><br><button class="btn pri" data-go="#/account">Account &amp; Unit</button>')}</div>`};
   const ppl = peopleSorted(), groups = {};
   ppl.forEach(p => (groups[p.platoonName || 'No platoon yet'] = groups[p.platoonName || 'No platoon yet'] || []).push(p));
   let body = ppl.length > 6 ? `<input class="search" id="rq" type="search" placeholder="Search name, MOS, platoon…">` : '';
@@ -695,7 +774,9 @@ function viewMore(){
   body += `<h2>Profile</h2><div class="list">
       <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([p.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, position and UIC')}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
-      <button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${esc(window.Cloud && Cloud.S.me && Cloud.S.me.uic ? Cloud.S.people.length + ' in unit ' + Cloud.S.me.uic : 'Connect to your unit to see it')}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${esc(window.Cloud && Cloud.S.access === 'approved' ? Cloud.S.people.length + ' in unit ' + Cloud.S.me.uic : 'Join a unit to see it')}</div></div><span class="chev">›</span></button>
+      ${window.Cloud && Cloud.isUnitLeader() ? `<button class="row" data-go="#/leadership"><div class="main"><b>Unit Leadership</b><div class="sub">${Cloud.S.requests.length ? Cloud.S.requests.length + ' waiting for approval' : 'Approve joiners, manage leaders'}</div></div>${Cloud.S.requests.length ? `<span class="pill r">${Cloud.S.requests.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
+      ${window.Cloud && Cloud.S.isOwner ? `<button class="row" data-go="#/owner"><div class="main"><b>Owner: verify units</b><div class="sub">${Cloud.S.unverified.length ? Cloud.S.unverified.length + ' waiting' : 'No units waiting'}</div></div>${Cloud.S.unverified.length ? `<span class="pill r">${Cloud.S.unverified.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
       <button class="row" data-go="#/inbox"><div class="main"><b>Alerts</b><div class="sub">${esc(window.Cloud && Cloud.S.user ? (Cloud.unread() ? Cloud.unread() + ' new' : 'No new alerts') : 'Sign in to receive alerts')}</div></div>${window.Cloud && Cloud.unread() ? `<span class="pill r">${Cloud.unread()}</span>` : ''}<span class="chev">›</span></button>
       <button class="row" data-go="#/chain"><div class="main"><b>Chain of Command</b><div class="sub">${esc(chainSorted().filter(c => c.name).length + ' of ' + db.chain.length + ' filled in')}</div></div><span class="chev">›</span></button></div>`;
   body += `<h2>Notes <button class="btn" data-go="#/note/new">+ New</button></h2>`;
@@ -752,17 +833,19 @@ function render(scroll){
     case 'more': v = viewMore(); break;
     case 'profile': v = viewProfile(); break;
     case 'account':
-      if (window.Cloud && Cloud.S.me && Cloud.S.me.uic && !Cloud.S.platoon && !Cloud.S.platoonsLoaded) Cloud.loadPlatoons().catch(e => { Cloud.S.platoonsLoaded = true; Cloud.S.error = Cloud.msg(e); });
+      if (window.Cloud && Cloud.S.access === 'approved' && !Cloud.S.platoon && !Cloud.S.platoonsLoaded) Cloud.loadPlatoons().catch(e => { Cloud.S.platoonsLoaded = true; Cloud.S.error = Cloud.msg(e); });
       v = viewAccount(); break;
     case 'inbox': v = viewInbox(); break;
-    case 'me': v = b === 'edit' ? viewMeEdit(c) : b === 'contact' ? viewContactForm(c === 'new' ? null : c) : viewMe(); break;
+    case 'me': v = b === 'share' ? viewMeShare() : b === 'edit' ? viewMeEdit(c) : b === 'contact' ? viewContactForm(c === 'new' ? null : c) : viewMe(); break;
     case 'unit': v = viewUnit(); break;
+    case 'leadership': v = viewLeadership(); break;
+    case 'owner': v = viewOwner(); break;
     case 'person': v = viewPerson(b); break;
     case 'chain': v = b === 'new' ? viewChainForm(null) : b ? viewChainForm(b) : viewChain(); break;
     case 'note': v = viewNote(b === 'new' ? null : b); break;
     default: v = viewHome();
   }
-  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more', unit:'more', person:'more'}[a] || (['roster','counsel','tasks','me','more'].includes(a) ? a : 'home');
+  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more', unit:'more', person:'more', leadership:'more', owner:'more'}[a] || (['roster','counsel','tasks','me','more'].includes(a) ? a : 'home');
   document.querySelectorAll('nav.tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === tab));
   $('#hdr').innerHTML = (v.back ? `<button class="btn ghost" data-back="${v.back}" style="font-size:17px">‹ Back</button>` : '') + `<h1>${esc(v.title)}</h1>` + (v.right || '');
   $('#view').innerHTML = v.body;
@@ -822,10 +905,21 @@ const acts = {
   stop(el, e){ e.stopPropagation(); },
   delContact(el){
     if (!confirm('Delete this emergency contact?')) return;
-    db.me.contacts = db.me.contacts.filter(c => c.id !== el.dataset.id); save(); goBack('#/me'); toast('Deleted');
+    db.me.contacts = db.me.contacts.filter(c => c.id !== el.dataset.id); save(); syncShare(); goBack('#/me'); toast('Deleted');
   },
   // ----- online actions (each one reports errors as a toast) -----
-  readItem: cloudAct(async el => { await Cloud.markRead(el.dataset.id); location.hash = '#/roster'; }),
+  readItem: cloudAct(async el => {
+    await Cloud.markRead(el.dataset.id);
+    const it = Cloud.S.inbox.find(i => i.id === el.dataset.id) || {};
+    location.hash = it.type === 'request' ? '#/leadership' : it.type === 'unit' ? '#/owner' : it.type === 'joined' ? '#/roster' : '#/account';
+  }),
+  approve: cloudAct(async el => { await Cloud.approve(el.dataset.id); toast('Approved'); }),
+  deny: cloudAct(async el => { if (confirm('Deny this request?')) { await Cloud.deny(el.dataset.id); toast('Denied'); } }),
+  removeFromUnit: cloudAct(async el => { if (confirm('Remove this person from the unit? Their profile leaves the directory and they lose access.')) { await Cloud.removeFromUnit(el.dataset.id); toast('Removed'); } }),
+  addLeader: cloudAct(async el => { if (confirm('Add this person to Unit Leadership? They can approve members and remove people. Every leader will be alerted.')) { await Cloud.addLeader(el.dataset.id); toast('Added to leadership'); } }),
+  removeLeader: cloudAct(async el => { if (confirm('Remove this person from Unit Leadership? Every leader will be alerted.')) { await Cloud.removeLeader(el.dataset.id); toast('Removed from leadership'); } }),
+  verifyUnit: cloudAct(async el => { await Cloud.verifyUnit(el.dataset.id); toast('Unit verified'); }),
+  rejectUnit: cloudAct(async el => { if (confirm('Reject this unit? It is deleted and its creator must start again.')) { await Cloud.rejectUnit(el.dataset.id); toast('Rejected'); } }),
   markAllRead: cloudAct(async () => { await Cloud.markAllRead(); }),
   signUp: cloudAct(async () => {
     const o = readForm($('form[data-form=signin]'));
@@ -910,14 +1004,18 @@ const forms = {
     if (window.Cloud) Cloud.syncProfile().catch(() => {});
   },
   gate(f, o){ gateSubmit(o); },
-  mesec(f, o){ Object.assign(db.me, o); save(); goBack('#/me'); toast('Saved'); },
+  mesec(f, o){ Object.assign(db.me, o); save(); syncShare(); goBack('#/me'); toast('Saved'); },
+  meshare(f, o){
+    db.me.share = {}; ME_SECTIONS.forEach(s => { if (s.id !== 'notes') db.me.share[s.id] = o[s.id] === 'Share'; });
+    save(); syncShare(); goBack('#/me'); toast('Sharing saved');
+  },
   mecontact(f, o){
     if (!o.name || !o.phone) return toast('Name and phone are required');
     const id = f.dataset.id;
     if (o.primary === 'Yes') db.me.contacts.forEach(c => { c.primary = 'No'; });   // only one primary contact
     if (id) Object.assign(db.me.contacts.find(c => c.id === id), o);
     else db.me.contacts.push(Object.assign({id: uid()}, o));
-    save(); goBack('#/me'); toast('Contact saved');
+    save(); syncShare(); goBack('#/me'); toast('Contact saved');
   },
   setup(f, o){
     const msg = t => { const el = $('#setupMsg'); if (el) el.textContent = t; };

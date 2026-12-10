@@ -4,7 +4,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail }
   from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
-import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, addDoc, onSnapshot, query, orderBy, limit, serverTimestamp, arrayUnion, arrayRemove }
+import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, addDoc, onSnapshot, query, orderBy, limit, where, serverTimestamp, arrayUnion, arrayRemove, deleteField }
   from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
 const firebaseConfig = {
@@ -21,7 +21,9 @@ const auth = getAuth(app);
 const fs = getFirestore(app);
 
 // S is the live state the screens read from.
-const S = { ready:false, user:null, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'' };
+// access: 'none' (not requested, removed or denied), 'pending' (waiting for a leader) or 'approved'.
+const S = { ready:false, user:null, me:null, unit:null, access:'none', isOwner:false, requests:[], unverified:[], log:[], shared:{}, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'' };
+const DAY = 864e5, INACTIVE_DAYS = 90;
 let unsubs = [];
 const notify = () => { if (window.onCloudChange) window.onCloudChange(); };
 const SHARED = ['rank','first','last','position','mos','phone','email','milEmail'];
@@ -31,6 +33,11 @@ function pub(){ const p = (window.db_profile ? window.db_profile() : {}); const 
 const label = p => `${p.rank || ''} ${p.last || ''}`.trim() || 'Someone';
 const me = () => S.user.uid;
 const isLeader = () => !!(S.platoon && S.platoon.leaders && S.platoon.leaders.includes(me()));
+// Member of the Unit Leadership group of a verified unit.
+const isUnitLeader = () => !!(S.access === 'approved' && S.unit && S.unit.verified && (S.unit.leaders || []).includes(me()));
+const uref = () => doc(fs, 'units', S.me.uic);
+async function logEvent(text){ try { await addDoc(collection(uref(), 'log'), { text, by: label(pub()), byUid: me(), atMs: Date.now() }); } catch (e) {} }
+async function alertLeaders(item){ for (const l of ((S.unit && S.unit.leaders) || [])) if (l !== me()) await sendAlert(l, item); }
 
 function msg(e){
   const c = (e && e.code) || '';
@@ -49,24 +56,43 @@ function stopAll(){ unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs =
 async function loadMe(){
   const snap = await getDoc(doc(fs, 'users', me()));
   S.me = snap.exists() ? snap.data() : null;
-  S.unit = null; S.platoon = null; S.members = []; S.people = [];
+  S.unit = null; S.platoon = null; S.members = []; S.people = []; S.access = 'none'; S.requests = []; S.log = []; S.shared = {}; S.unverified = [];
   stopAll();
+  try { const o = await getDoc(doc(fs, 'config', 'owner')); S.isOwner = o.exists() && o.data().uid === me(); } catch (e) { S.isOwner = false; }
+  if (S.isOwner) unsubs.push(onSnapshot(query(collection(fs, 'units'), where('verified', '==', false)), s => { S.unverified = s.docs.map(d => ({ uic: d.id, ...d.data() })); notify(); }, () => {}));
   if (S.me && S.me.uic) {
+    subscribeInbox();
     const u = await getDoc(doc(fs, 'units', S.me.uic));
     S.unit = u.exists() ? u.data() : null;
-    subscribeInbox();
-    subscribePeople();
-    if (S.me.platoonId) await loadPlatoon();
-    await ensurePeople();
+    const aref = doc(fs, 'units', S.me.uic, 'approved', me());
+    if (S.unit && (await getDoc(aref)).exists()) {
+      S.access = 'approved';
+      // If a leader removes this person while the app is open, drop back to the "not in a unit" screens.
+      unsubs.push(onSnapshot(aref, s => { if (!s.exists() && S.access === 'approved') loadMe().catch(() => {}); }, () => {}));
+      unsubs.push(onSnapshot(uref(), s => { if (s.exists()) { S.unit = s.data(); notify(); } }, () => {}));
+      subscribePeople();
+      if (isUnitLeader()) subscribeLeaderData();
+      if (S.me.platoonId) await loadPlatoon();
+      await ensurePeople();
+      await Cloud.syncShared();
+    } else if (S.unit && (await getDoc(doc(fs, 'units', S.me.uic, 'requests', me()))).exists()) {
+      S.access = 'pending';
+      // Wait for a leader: reload as soon as the approval arrives.
+      unsubs.push(onSnapshot(aref, s => { if (s.exists()) loadMe().catch(() => {}); }, () => {}));
+    }
   }
   notify();
+}
+function subscribeLeaderData(){
+  unsubs.push(onSnapshot(collection(uref(), 'requests'), s => { S.requests = s.docs.map(d => ({ uid: d.id, ...d.data() })).sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0)); notify(); }, () => {}));
+  unsubs.push(onSnapshot(query(collection(uref(), 'log'), orderBy('atMs', 'desc'), limit(40)), s => { S.log = s.docs.map(d => ({ id: d.id, ...d.data() })); notify(); }, () => {}));
 }
 
 // The unit directory: every member of a UIC can see everyone else's basic profile.
 const personRef = () => doc(fs, 'units', S.me.uic, 'people', me());
 function cleanPub(){ const p = pub(), o = {}; for (const k in p) if (p[k]) o[k] = p[k]; return o; }   // never overwrite online values with blanks
 async function ensurePeople(){
-  try { await setDoc(personRef(), Object.assign(cleanPub(), { uid: me(), platoonId: S.me.platoonId || null, platoonName: S.platoon ? S.platoon.name : '' }), { merge: true }); }
+  try { await setDoc(personRef(), Object.assign(cleanPub(), { uid: me(), platoonId: S.me.platoonId || null, platoonName: S.platoon ? S.platoon.name : '', lastActiveMs: Date.now() }), { merge: true }); }
   catch (e) { /* the directory is best effort */ }
 }
 function subscribePeople(){
@@ -84,6 +110,8 @@ async function loadPlatoon(){
   if (isLeader()) {
     unsubs.push(onSnapshot(collection(pref, 'members'), s => { S.members = s.docs.map(d => ({ uid: d.id, ...d.data() })); notify(); },
       e => { S.error = msg(e); notify(); }));
+    // The I Love Me sections that soldiers in this platoon chose to share with their leaders.
+    unsubs.push(onSnapshot(collection(pref, 'shared'), s => { S.shared = {}; s.docs.forEach(d => { S.shared[d.id] = d.data(); }); notify(); }, () => {}));
   }
 }
 
@@ -94,7 +122,7 @@ function subscribeInbox(){
 
 onAuthStateChanged(auth, async user => {
   stopAll();
-  Object.assign(S, { ready:false, user, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'', notice:'' });
+  Object.assign(S, { ready:false, user, me:null, unit:null, access:'none', isOwner:false, requests:[], unverified:[], log:[], shared:{}, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'', notice:'' });
   if (user) { try { await loadMe(); } catch (e) { S.error = msg(e); } }
   S.ready = true;
   notify();
@@ -106,7 +134,7 @@ async function sendAlert(toUid, item){
 }
 
 const Cloud = {
-  S, msg, isLeader,
+  S, msg, isLeader, INACTIVE_DAYS,
   unread: () => S.inbox.filter(i => !i.read).length,
 
   signUp: (email, pw) => createUserWithEmailAndPassword(auth, email, pw),
@@ -115,23 +143,104 @@ const Cloud = {
   signOut: () => signOut(auth),
 
   // Connect the profile to its UIC. The first person to use a UIC becomes its administrator.
+  // Ask to join a unit. A brand-new UIC is created unverified and waits for the app owner.
+  // An existing unit sends a request that its Unit Leadership group approves or denies.
   async joinUnit(){
     const p = pub(), uic = ((window.db_profile ? window.db_profile() : {}).uic || '').toUpperCase();
     if (!UIC_RE.test(uic)) throw new Error('Add a valid 6-character UIC to your profile first.');
     if (!p.last) throw new Error('Add your name to your profile first.');
-    if (S.me && S.me.platoonId) await Cloud.leavePlatoon(true);
-    if (S.me && S.me.uic && S.me.uic !== uic) { try { await deleteDoc(personRef()); } catch (e) {} }
-    const uref = doc(fs, 'units', uic);
-    const snap = await getDoc(uref);
-    if (!snap.exists()) await setDoc(uref, { adminUid: me(), createdAt: serverTimestamp() });
+    if (S.me && S.me.uic && S.me.uic !== uic) await Cloud.leaveUnit();
+    const ur = doc(fs, 'units', uic), snap = await getDoc(ur);
+    if (!snap.exists()) {
+      await setDoc(ur, { adminUid: me(), verified: false, leaders: [me()], leaderInfo: { [me()]: label(p) }, createdAt: serverTimestamp() });
+      await setDoc(doc(ur, 'approved', me()), { at: Date.now() });
+      try { const o = await getDoc(doc(fs, 'config', 'owner')); if (o.exists()) await sendAlert(o.data().uid, { type:'unit', text: `${label(p)} created unit ${uic}. It needs your verification.` }); } catch (e) {}
+    } else if (!(await getDoc(doc(ur, 'approved', me()))).exists()) {
+      await setDoc(doc(ur, 'requests', me()), Object.assign({}, p, { uid: me(), label: label(p), createdAtMs: Date.now() }));
+      for (const l of (snap.data().leaders || [])) await sendAlert(l, { type:'request', text: `${label(p)} asked to join your unit. Open More, then Unit Leadership, to approve or deny.` });
+    }
     await setDoc(doc(fs, 'users', me()), Object.assign({}, p, { uic, platoonId: null, updatedAt: serverTimestamp() }));
     S.platoonsLoaded = false; await loadMe();
   },
   async leaveUnit(){
-    if (S.me && S.me.platoonId) await Cloud.leavePlatoon(true);
-    if (S.me && S.me.uic) { try { await deleteDoc(personRef()); } catch (e) {} }
+    const uic = S.me && S.me.uic;
+    if (uic && S.access === 'approved') {
+      const leaders = (S.unit && S.unit.leaders) || [];
+      if (leaders.includes(me()) && leaders.length === 1 && S.people.length > 1) throw new Error('You are the only person in Unit Leadership. Add another leader first.');
+      if (S.me.platoonId) await Cloud.leavePlatoon(true);
+      if (leaders.includes(me()) && leaders.length > 1) await updateDoc(uref(), { leaders: arrayRemove(me()), ['leaderInfo.' + me()]: deleteField() });
+      try { await deleteDoc(personRef()); } catch (e) {}
+      await logEvent(`${label(pub())} left the unit.`);
+      try { await deleteDoc(doc(fs, 'units', uic, 'approved', me())); } catch (e) {}
+    }
+    if (uic) { try { await deleteDoc(doc(fs, 'units', uic, 'requests', me())); } catch (e) {} }
     await deleteDoc(doc(fs, 'users', me()));
     S.platoonsLoaded = false; await loadMe();
+  },
+
+  // ----- Unit Leadership group -----
+  isUnitLeader,
+  async approve(uid){
+    const r = S.requests.find(x => x.uid === uid); if (!r) return;
+    await setDoc(doc(uref(), 'approved', uid), { at: Date.now(), by: me() });
+    await deleteDoc(doc(uref(), 'requests', uid));
+    await sendAlert(uid, { type:'approved', text: `${label(pub())} approved you into unit ${S.me.uic}.` });
+    await logEvent(`Approved ${r.label}.`);
+  },
+  async deny(uid){
+    const r = S.requests.find(x => x.uid === uid); if (!r) return;
+    await deleteDoc(doc(uref(), 'requests', uid));
+    await sendAlert(uid, { type:'denied', text: `Your request to join unit ${S.me.uic} was not approved. Check the UIC with your leaders.` });
+    await logEvent(`Denied ${r.label}.`);
+  },
+  async removeFromUnit(uid){
+    const p = S.people.find(x => x.uid === uid); if (!p) return;
+    if ((S.unit.leaders || []).includes(uid)) throw new Error('Remove them from Unit Leadership first.');
+    try { await deleteDoc(doc(uref(), 'people', uid)); } catch (e) {}
+    await deleteDoc(doc(uref(), 'approved', uid));
+    await sendAlert(uid, { type:'removed', text: `You were removed from unit ${S.me.uic}.` });
+    await logEvent(`Removed ${label(p)} from the unit.`);
+  },
+  async addLeader(uid){
+    const p = S.people.find(x => x.uid === uid); if (!p) return;
+    await updateDoc(uref(), { leaders: arrayUnion(uid), ['leaderInfo.' + uid]: label(p) });
+    await sendAlert(uid, { type:'leader', text: `You were added to Unit Leadership for ${S.me.uic}.` });
+    await alertLeaders({ type:'leader', text: `${label(pub())} added ${label(p)} to Unit Leadership.` });
+    await logEvent(`Added ${label(p)} to Unit Leadership.`);
+  },
+  async removeLeader(uid){
+    const ls = S.unit.leaders || [];
+    if (ls.length <= 1) throw new Error('Unit Leadership needs at least one person. Add a replacement first.');
+    const name = (S.unit.leaderInfo && S.unit.leaderInfo[uid]) || 'A leader';
+    await updateDoc(uref(), { leaders: arrayRemove(uid), ['leaderInfo.' + uid]: deleteField() });
+    if (uid !== me()) await sendAlert(uid, { type:'leader', text: `You were removed from Unit Leadership for ${S.me.uic}.` });
+    await alertLeaders({ type:'leader', text: `${label(pub())} removed ${name} from Unit Leadership.` });
+    await logEvent(`Removed ${name} from Unit Leadership.`);
+  },
+  inactive: () => S.people.filter(p => p.uid !== me() && p.lastActiveMs && Date.now() - p.lastActiveMs > INACTIVE_DAYS * DAY),
+
+  // ----- App owner: verify new units -----
+  async verifyUnit(uic){
+    const u = S.unverified.find(x => x.uic === uic); if (!u) return;
+    await updateDoc(doc(fs, 'units', uic), { verified: true });
+    await sendAlert(u.adminUid, { type:'verified', text: `Unit ${uic} is verified. You can now approve members and create platoons.` });
+  },
+  async rejectUnit(uic){
+    const u = S.unverified.find(x => x.uic === uic); if (!u) return;
+    await deleteDoc(doc(fs, 'units', uic, 'approved', u.adminUid));
+    await deleteDoc(doc(fs, 'units', uic));
+    await sendAlert(u.adminUid, { type:'denied', text: `Unit ${uic} was not verified. Check the UIC and try again.` });
+  },
+
+  // ----- I Love Me: the sections a soldier chose to share with their platoon leaders -----
+  async syncShared(){
+    if (!S.user || !S.me || !S.me.uic || S.access !== 'approved' || !S.me.platoonId || !window.db_shared) return;
+    const sections = window.db_shared(); if (!sections) return;
+    const ref = doc(fs, 'units', S.me.uic, 'platoons', S.me.platoonId, 'shared', me());
+    try {
+      if (!Object.keys(sections).length) await deleteDoc(ref);
+      else await setDoc(ref, { uid: me(), sections, updatedMs: Date.now() });
+    } catch (e) { /* sharing is best effort */ }
   },
 
   async loadPlatoons(){
@@ -172,6 +281,7 @@ const Cloud = {
       const pl = snap.data();
       if (!force && (pl.leaders || []).length === 1 && pl.leaders[0] === me()) throw new Error('You are the only leader. Make someone else a leader first, or delete the platoon.');
       if ((pl.leaders || []).includes(me())) await updateDoc(pref, { leaders: arrayRemove(me()) });
+      try { await deleteDoc(doc(pref, 'shared', me())); } catch (e) {}
       await deleteDoc(doc(pref, 'members', me()));
     }
     await updateDoc(doc(fs, 'users', me()), { platoonId: null });
@@ -181,11 +291,17 @@ const Cloud = {
     const pid = S.me.platoonId, pref = doc(fs, 'units', S.me.uic, 'platoons', pid);
     const ms = await getDocs(collection(pref, 'members'));
     for (const d of ms.docs) await deleteDoc(d.ref);
+    const sh = await getDocs(collection(pref, 'shared'));
+    for (const d of sh.docs) await deleteDoc(d.ref);
     await deleteDoc(pref);
     await updateDoc(doc(fs, 'users', me()), { platoonId: null });
     S.platoonsLoaded = false; await loadMe();
   },
-  async removeMember(uid){ await deleteDoc(doc(fs, 'units', S.me.uic, 'platoons', S.me.platoonId, 'members', uid)); },
+  async removeMember(uid){
+    const pref = doc(fs, 'units', S.me.uic, 'platoons', S.me.platoonId);
+    try { await deleteDoc(doc(pref, 'shared', uid)); } catch (e) {}
+    await deleteDoc(doc(pref, 'members', uid));
+  },
   async makeLeader(uid, title){
     const pref = doc(fs, 'units', S.me.uic, 'platoons', S.me.platoonId);
     const m = S.members.find(x => x.uid === uid); if (!m) return;

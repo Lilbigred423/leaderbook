@@ -3,17 +3,37 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
+    function db() { return /databases/$(database)/documents; }
     function userDoc(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function unitPath(uic) { return /databases/$(database)/documents/units/$(uic); }
     function platoonDoc(uic, pid) { return /databases/$(database)/documents/units/$(uic)/platoons/$(pid); }
 
-    // True when the signed-in user has connected their profile to this UIC.
+    // The app owner. Set once by hand in the Firebase console (config/owner, field uid).
+    function isOwner() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/config/owner)
+        && get(/databases/$(database)/documents/config/owner).data.uid == request.auth.uid;
+    }
+    // True once a unit leader has approved this person into the unit.
     function isMember(uic) {
       return signedIn()
-        && exists(userDoc(request.auth.uid))
-        && get(userDoc(request.auth.uid)).data.uic == uic;
+        && exists(/databases/$(database)/documents/units/$(uic)/approved/$(request.auth.uid));
+    }
+    // Member of the Unit Leadership group of a unit that the owner has verified.
+    function isUnitLeader(uic) {
+      return signedIn()
+        && exists(unitPath(uic))
+        && get(unitPath(uic)).data.verified == true
+        && request.auth.uid in get(unitPath(uic)).data.leaders;
     }
     function isLeader(uic, pid) {
       return signedIn() && request.auth.uid in get(platoonDoc(uic, pid)).data.leaders;
+    }
+
+    // Owner's marker. Anyone signed in can read it (it only holds the owner's id). Nobody can write it from the app.
+    match /config/{name} {
+      allow get: if signedIn();
+      allow write: if false;
     }
 
     // Private account record. Only the owner can read or change it.
@@ -21,33 +41,69 @@ service cloud.firestore {
       allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
-    // A unit exists once someone enters its UIC. The creator is its administrator.
+    // A unit starts unverified. The app owner verifies it. Its Unit Leadership group approves joiners.
     match /units/{uic} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.adminUid == request.auth.uid;
-      allow update, delete: if signedIn() && resource.data.adminUid == request.auth.uid;
+      allow get: if signedIn();
+      allow list: if isOwner();
+      allow create: if signedIn()
+        && request.resource.data.adminUid == request.auth.uid
+        && request.resource.data.leaders == [request.auth.uid]
+        && request.resource.data.verified == false;
+      allow update: if isOwner()
+        || (isUnitLeader(uic)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leaders', 'leaderInfo'])
+            && request.resource.data.leaders.size() >= 1);
+      allow delete: if isOwner();
 
-      // Unit directory: basic profiles, visible to everyone connected to this UIC.
+      // Approved members. A leader approves a pending request. The unit's founder approves themselves once.
+      match /approved/{uid} {
+        allow read: if signedIn() && (request.auth.uid == uid || isUnitLeader(uic));
+        allow create: if signedIn() && (
+          (isUnitLeader(uic) && exists(/databases/$(database)/documents/units/$(uic)/requests/$(uid)))
+          || (request.auth.uid == uid && request.auth.uid in get(unitPath(uic)).data.leaders));
+        allow delete: if signedIn() && (request.auth.uid == uid || isUnitLeader(uic) || isOwner());
+      }
+
+      // Join requests waiting for a leader.
+      match /requests/{uid} {
+        allow read: if signedIn() && (request.auth.uid == uid || isUnitLeader(uic));
+        allow create, update: if signedIn() && request.auth.uid == uid;
+        allow delete: if signedIn() && (request.auth.uid == uid || isUnitLeader(uic) || isOwner());
+      }
+
+      // Activity log of approvals, removals and leadership changes. Leaders only.
+      match /log/{id} {
+        allow read, create: if isUnitLeader(uic);
+      }
+
+      // Unit directory: basic profiles, visible to approved members of this unit.
       match /people/{uid} {
         allow read: if isMember(uic);
         allow create, update: if isMember(uic) && request.auth.uid == uid;
-        allow delete: if signedIn() && request.auth.uid == uid;
+        allow delete: if signedIn() && (request.auth.uid == uid || isUnitLeader(uic));
       }
 
       match /platoons/{pid} {
         allow read: if isMember(uic);
-        // Whoever creates a platoon becomes its first leader.
-        allow create: if isMember(uic) && request.resource.data.leaders == [request.auth.uid];
+        // Whoever creates a platoon becomes its first leader. Only in a verified unit.
+        allow create: if isMember(uic)
+          && get(unitPath(uic)).data.verified == true
+          && request.resource.data.leaders == [request.auth.uid];
         allow update: if isMember(uic) && request.auth.uid in resource.data.leaders;
-        allow delete: if isMember(uic) && (
-          request.auth.uid in resource.data.leaders
-          || get(/databases/$(database)/documents/units/$(uic)).data.adminUid == request.auth.uid);
+        allow delete: if isMember(uic) && (request.auth.uid in resource.data.leaders || isUnitLeader(uic));
 
         // Platoon roster copies, used for leader alerts and the leader's roster. Owner and platoon leaders only.
         match /members/{uid} {
           allow read: if signedIn() && (request.auth.uid == uid || isLeader(uic, pid));
           allow create, update: if isMember(uic) && request.auth.uid == uid;
-          allow delete: if signedIn() && (request.auth.uid == uid || isLeader(uic, pid));
+          allow delete: if signedIn() && (request.auth.uid == uid || isLeader(uic, pid) || isUnitLeader(uic));
+        }
+
+        // The sections of "I Love Me" that a soldier chose to share. Owner and platoon leaders only.
+        match /shared/{uid} {
+          allow read: if signedIn() && (request.auth.uid == uid || isLeader(uic, pid));
+          allow create, update: if isMember(uic) && request.auth.uid == uid;
+          allow delete: if signedIn() && (request.auth.uid == uid || isLeader(uic, pid) || isUnitLeader(uic));
         }
       }
     }
