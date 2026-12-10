@@ -341,6 +341,8 @@ const Cloud = {
   },
 
   markRead: id => updateDoc(doc(fs, 'inbox', me(), 'items', id), { read: true }),
+  deleteItem: id => deleteDoc(doc(fs, 'inbox', me(), 'items', id)),
+  async clearInbox(){ for (const i of S.inbox) await Cloud.deleteItem(i.id); },
   async markAllRead(){ for (const i of S.inbox) if (!i.read) await Cloud.markRead(i.id); }
 };
 window.Cloud = Cloud;

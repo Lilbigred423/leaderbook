@@ -52,7 +52,7 @@ const HEADER_KEYS = ['rank','last','first','position','squad','status'];
 // ---------- storage ----------
 const DEFAULT_CHAIN = ['Battalion Commander','Battalion CSM','Company Commander','First Sergeant','Platoon Leader'];
 function blank(){
-  return {soldiers:[],counselings:[],tasks:[],drills:[],notes:[],profile:{},me:{contacts:[]},chain:DEFAULT_CHAIN.map((r,i) => ({id:'c'+i, role:r, name:'', phone:'', order:i+1})),settings:{unit:'',counselDays:30}};
+  return {soldiers:[],counselings:[],tasks:[],drills:[],dismissed:[],notes:[],profile:{},me:{contacts:[]},chain:DEFAULT_CHAIN.map((r,i) => ({id:'c'+i, role:r, name:'', phone:'', order:i+1})),settings:{unit:'',counselDays:30}};
 }
 function normalize(d){
   const b = blank(); d = d || {};
@@ -61,6 +61,7 @@ function normalize(d){
     counselings: Array.isArray(d.counselings) ? d.counselings : [],
     tasks: Array.isArray(d.tasks) ? d.tasks : [],
     drills: Array.isArray(d.drills) ? d.drills : [],
+    dismissed: Array.isArray(d.dismissed) ? d.dismissed : [],
     notes: Array.isArray(d.notes) ? d.notes : [],
     profile: Object.assign({}, d.profile || {}),
     me: Object.assign({}, d.me || {}, { contacts: Array.isArray(d.me && d.me.contacts) ? d.me.contacts : [] },
@@ -203,8 +204,11 @@ function alerts(){
   for (const t of db.tasks) if (!t.done && t.due && daysUntil(t.due) < 0) out.push({lvl:'red', t:'Task overdue', sub:`${t.title} (due ${mil(t.due)})`, go:'#/tasks'});
   for (const dr of allDrills()) { const d = daysUntil(dr.date); if (d >= 0 && d <= 14) out.push({lvl:'blue', t: dr.title || 'Drill', sub: d === 0 ? 'Starts today' : `Starts in ${d} days (${mil(dr.date)})`, go:'#/calendar'}); }
   const order = {red:0, amber:1, blue:2};
-  return out.sort((a,b) => order[a.lvl] - order[b.lvl]);
+  return out.filter(a => !db.dismissed.includes(akey(a))).sort((a,b) => order[a.lvl] - order[b.lvl]);
 }
+// A cleared alert stays cleared while it is the same alert. Numbers are ignored so it does not come back every day as the day count changes.
+const akey = a => a.go + '|' + a.t + '|' + a.sub.replace(/\d+/g, '#');
+function alertRowX(a){ return `<div class="row"><span class="dot ${a.lvl}"></span><button class="main" data-go="${a.go}" style="background:none;border:0;color:inherit;font:inherit;text-align:left;padding:0;cursor:pointer"><b>${esc(a.t)}</b><div class="sub">${esc(a.sub)}</div></button><button type="button" class="x" data-act="dismissAlert" data-key="${esc(akey(a))}" aria-label="Clear">×</button></div>`; }
 function alertRow(a){ return `<button class="row" data-go="${a.go}"><span class="dot ${a.lvl}"></span><div class="main"><b>${esc(a.t)}</b><div class="sub">${esc(a.sub)}</div></div><span class="chev">›</span></button>`; }
 
 // ---------- views ----------
@@ -537,9 +541,10 @@ function viewOwner(){
 function viewInbox(){
   const C = window.Cloud, items = C ? C.S.inbox : [];
   const al = alerts();
-  let body = al.length ? `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRow).join('')}</div>` : '';
-  body += items.length ? `<h2>From your unit</h2><div class="list">${items.map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><div class="main" style="${i.read ? 'color:var(--mut)' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
+  let body = al.length ? `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRowX).join('')}</div>` : '';
+  body += items.length ? `<h2>From your unit</h2><div class="list">${items.map(i => `<div class="row"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><button class="main" data-act="readItem" data-id="${i.id}" style="background:none;border:0;color:inherit;font:inherit;text-align:left;padding:0;cursor:pointer;${i.read ? 'opacity:.6' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></button><button type="button" class="x" data-act="clearItem" data-id="${i.id}" aria-label="Clear">×</button></div>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
     : (al.length ? '' : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in to receive alerts.')}</div>`);
+  if (al.length || items.length) body += `<button class="btn danger block" data-act="clearAll">Clear all alerts</button>`;
   return {title:'Alerts', body};
 }
 // Copy new platoon members' profiles into the leader's local roster (private leader data stays local).
@@ -765,7 +770,7 @@ function viewMe(){
     <p class="note" style="margin:10px 4px 0">Saved on this phone and included in your backup. Your unit never sees it. Your platoon leaders see only the sections you choose to share.</p>
     <button class="row" data-go="#/me/share" style="margin-top:10px"><div class="main"><b>Sharing with platoon leaders</b><div class="sub">${esc(ME_SECTIONS.filter(s => s.id !== 'notes' && shareOn(s.id)).map(s => s.title).join(', ') || 'Nothing shared')}</div></div><span class="chev">›</span></button>`;
   const al = meAlerts();
-  if (al.length) body += `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRow).join('')}</div>`;
+  if (al.length) body += `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRowX).join('')}</div>`;
   for (const sec of ME_SECTIONS) {
     if (sec.special) {
       body += `<h2>${esc(sec.title)} <button class="btn" data-go="#/me/contact/new">+ Add</button></h2>`;
@@ -1052,6 +1057,15 @@ const acts = {
     if (!confirm('Delete this drill date?')) return;
     if (el.dataset.shared === '1') await Cloud.deleteDrill(el.dataset.id); else db.drills = db.drills.filter(x => x.id !== el.dataset.id);
     save(); goBack('#/calendar'); toast('Drill deleted');
+  }),
+  setTheme(el){ db.settings.theme = el.dataset.theme === 'light' ? 'light' : 'dark'; save(); applyTheme(); render(false); },
+  dismissAlert(el){ if (!db.dismissed.includes(el.dataset.key)) db.dismissed.push(el.dataset.key); save(); render(false); },
+  clearItem: cloudAct(async el => { await Cloud.deleteItem(el.dataset.id); }),
+  clearAll: cloudAct(async () => {
+    if (!confirm('Clear all alerts? Unit alerts are deleted. Soldier alerts stay hidden until something about them changes.')) return;
+    alerts().forEach(a => db.dismissed.push(akey(a))); save();
+    await Cloud.clearInbox();
+    toast('Alerts cleared');
   }),
   async togglePush(){
     if (typeof Notification === 'undefined') return toast('This browser does not support notifications');
