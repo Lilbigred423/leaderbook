@@ -52,7 +52,7 @@ const HEADER_KEYS = ['rank','last','first','position','squad','status'];
 // ---------- storage ----------
 const DEFAULT_CHAIN = ['Battalion Commander','Battalion CSM','Company Commander','First Sergeant','Platoon Leader'];
 function blank(){
-  return {soldiers:[],counselings:[],tasks:[],notes:[],profile:{},me:{contacts:[]},chain:DEFAULT_CHAIN.map((r,i) => ({id:'c'+i, role:r, name:'', phone:'', order:i+1})),settings:{unit:'',counselDays:30}};
+  return {soldiers:[],counselings:[],tasks:[],drills:[],notes:[],profile:{},me:{contacts:[]},chain:DEFAULT_CHAIN.map((r,i) => ({id:'c'+i, role:r, name:'', phone:'', order:i+1})),settings:{unit:'',counselDays:30}};
 }
 function normalize(d){
   const b = blank(); d = d || {};
@@ -60,6 +60,7 @@ function normalize(d){
     soldiers: Array.isArray(d.soldiers) ? d.soldiers : [],
     counselings: Array.isArray(d.counselings) ? d.counselings : [],
     tasks: Array.isArray(d.tasks) ? d.tasks : [],
+    drills: Array.isArray(d.drills) ? d.drills : [],
     notes: Array.isArray(d.notes) ? d.notes : [],
     profile: Object.assign({}, d.profile || {}),
     me: Object.assign({}, d.me || {}, { contacts: Array.isArray(d.me && d.me.contacts) ? d.me.contacts : [] },
@@ -200,6 +201,7 @@ function alerts(){
     if (missing.length) out.push({lvl:'amber', t:n, sub:'No record: ' + missing.join(', '), go});
   }
   for (const t of db.tasks) if (!t.done && t.due && daysUntil(t.due) < 0) out.push({lvl:'red', t:'Task overdue', sub:`${t.title} (due ${mil(t.due)})`, go:'#/tasks'});
+  for (const dr of db.drills) { const d = daysUntil(dr.date); if (d >= 0 && d <= 14) out.push({lvl:'blue', t: dr.title || 'Drill', sub: d === 0 ? 'Starts today' : `Starts in ${d} days (${mil(dr.date)})`, go:'#/calendar'}); }
   const order = {red:0, amber:1, blue:2};
   return out.sort((a,b) => order[a.lvl] - order[b.lvl]);
 }
@@ -225,7 +227,7 @@ function viewHome(){
       <button class="tile" data-go="#/roster"><b>Roster</b><span>${s.length} soldier${s.length === 1 ? '' : 's'}</span></button>
       <button class="tile" data-go="#/tasks"><b>Tasks</b><span>${db.tasks.filter(t => !t.done).length} open</span></button>
       <button class="tile" data-go="#/chain"><b>Chain of Command</b><span>${chainSorted().filter(c => c.name).length} of ${db.chain.length} filled in</span></button>
-      <button class="tile" data-go="#/account"><b>Unit</b><span>${esc(accountSummary())}</span></button>
+      <button class="tile" data-go="#/counsel"><b>Counsel</b><span>${s.filter(x => { const n = counselNext(x); return n && daysUntil(n) <= 7; }).length} due soon</span></button><span>${esc(accountSummary())}</span></button>
     </div>
     <h2>Alerts <small>${al.length || ''}</small></h2>`;
   if (!s.length) body += empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`);
@@ -315,7 +317,7 @@ function viewCounselList(){
     const d = next ? daysUntil(next) : null, dot = d === null || d < 0 ? (d === null ? 'amber' : 'red') : d <= 7 ? 'amber' : 'green';
     return `<button class="row" data-go="#/counsel/new/${s.id}"><span class="dot ${dot}"></span><div class="main"><b>${esc(nm(s))}</b><div class="sub">Last: ${s.lastCounsel ? esc(mil(s.lastCounsel)) : 'never'} · Next: ${next ? esc(mil(next)) + (d < 0 ? ' (overdue)' : '') : 'not set'}</div></div><span class="chev">›</span></button>`;
   }).join('')}</div>`;
-  return {title:'Counseling', body};
+  return {title:'Counseling', back:'#/home', body};
 }
 function counselFields(){
   return [
@@ -352,6 +354,43 @@ function viewTasks(){
   return {title:'Tasks', back:'#/home', body};
 }
 
+// ---------- calendar: drill dates ----------
+let calY = new Date().getFullYear(), calM = new Date().getMonth(), calSel = iso(new Date());
+const drillOn = (dr, day) => dr.date <= day && day <= (dr.end && dr.end >= dr.date ? dr.end : dr.date);
+function drillRow(dr){
+  const span = dr.end && dr.end > dr.date ? `${mil(dr.date)} – ${mil(dr.end)}` : mil(dr.date);
+  return `<button class="row" data-go="#/calendar/${dr.id}"><div class="main"><b>${esc(dr.title || 'Drill')}</b><div class="sub">${esc(span)}${dr.note ? ' · ' + esc(dr.note) : ''}</div></div><span class="chev">›</span></button>`;
+}
+function viewCalendar(){
+  const first = new Date(calY, calM, 1), days = new Date(calY, calM + 1, 0).getDate(), today = iso(new Date());
+  let cells = ''; for (let i = 0; i < first.getDay(); i++) cells += '<span class="cd blank"></span>';
+  for (let d = 1; d <= days; d++) {
+    const day = calY + '-' + pad(calM + 1) + '-' + pad(d), has = db.drills.some(x => drillOn(x, day));
+    cells += `<button class="cd${day === today ? ' today' : ''}${day === calSel ? ' sel' : ''}" data-act="calPick" data-date="${day}">${d}${has ? '<i></i>' : ''}</button>`;
+  }
+  const onDay = db.drills.filter(x => drillOn(x, calSel)).sort((a, b) => a.date.localeCompare(b.date));
+  const upcoming = db.drills.filter(x => (x.end && x.end >= x.date ? x.end : x.date) >= today).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 12);
+  let body = `<div class="card" style="margin-top:14px">
+      <div class="calhead"><button class="btn" data-act="calPrev" aria-label="Previous month">‹</button><b>${MONTHS[calM]} ${calY}</b><button class="btn" data-act="calNext" aria-label="Next month">›</button></div>
+      <div class="calgrid"><span class="cw">S</span><span class="cw">M</span><span class="cw">T</span><span class="cw">W</span><span class="cw">T</span><span class="cw">F</span><span class="cw">S</span>${cells}</div>
+      <button class="btn ghost" data-act="calToday" style="margin-top:6px">Today</button></div>`;
+  body += `<h2>${esc(mil(calSel))} <button class="btn" data-go="#/calendar/new/${calSel}">+ Add drill</button></h2>` + (onDay.length ? `<div class="list">${onDay.map(drillRow).join('')}</div>` : empty('No drill on this day.'));
+  body += `<h2>Upcoming <small>${upcoming.length || ''}</small></h2>` + (upcoming.length ? `<div class="list">${upcoming.map(drillRow).join('')}</div>` : empty('No drill dates yet. Tap + Add drill.'));
+  return {title:'Calendar', right: btn('+ Add', '#/calendar/new/' + calSel, 'pri'), body};
+}
+function viewDrillForm(id, presetDate){
+  const dr = id ? db.drills.find(x => x.id === id) : null;
+  if (id && !dr) return {title:'Drill', back:'#/calendar', body: empty('Not found.')};
+  const v = dr || { date: presetDate || calSel, end:'', title:'Drill', note:'' };
+  const body = `<form data-form="drill" class="card form" style="margin-top:14px" ${dr ? `data-id="${dr.id}"` : ''}>
+      ${field({k:'title', l:'Title', req:1, ph:'e.g. October drill'}, v.title)}
+      ${field({k:'date', l:'Start date', t:'date', req:1}, v.date)}
+      ${field({k:'end', l:'End date (optional, for a weekend or multi-day drill)', t:'date'}, v.end)}
+      ${field({k:'note', l:'Note (optional)', t:'area'}, v.note)}
+      <button class="btn pri block" type="submit">${dr ? 'Save' : 'Add drill'}</button>
+      ${dr ? '<button class="btn danger block" type="button" data-act="delDrill" data-id="' + dr.id + '">Delete drill</button>' : ''}</form>`;
+  return {title: dr ? 'Edit Drill' : 'New Drill', back:'#/calendar', body};
+}
 function viewPerstat(){
   const s = sortSoldiers(db.soldiers), counts = {};
   s.forEach(x => { const st = x.status || 'Present'; counts[st] = (counts[st] || 0) + 1; });
@@ -861,6 +900,7 @@ function render(scroll){
     case 'soldier': v = b === 'new' ? viewSoldierForm(null) : c === 'edit' ? viewSoldierForm(b) : viewSoldier(b); break;
     case 'counsel': v = b === 'new' ? viewCounselForm(c) : viewCounselList(); break;
     case 'tasks': v = viewTasks(); break;
+    case 'calendar': v = b === 'new' ? viewDrillForm(null, c) : b ? viewDrillForm(b) : viewCalendar(); break;
     case 'perstat': v = viewPerstat(); break;
     case 'more': v = viewMore(); break;
     case 'profile': v = viewProfile(); break;
@@ -877,7 +917,7 @@ function render(scroll){
     case 'note': v = viewNote(b === 'new' ? null : b); break;
     default: v = viewHome();
   }
-  const tab = {soldier:'home', roster:'home', tasks:'home', perstat:'home', note:'more', profile:'more', chain:'home', account:'home', inbox:'inbox', unit:'home', person:'more', leadership:'more', owner:'more'}[a] || (['counsel','me','more'].includes(a) ? a : 'home');
+  const tab = {soldier:'home', roster:'home', tasks:'home', perstat:'home', note:'more', profile:'more', chain:'home', counsel:'home', calendar:'calendar', account:'home', inbox:'inbox', unit:'home', person:'more', leadership:'more', owner:'more'}[a] || (['me','more'].includes(a) ? a : 'home');
   document.querySelectorAll('nav.tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === tab));
   $('#hdr').innerHTML = (v.back ? `<button class="btn ghost" data-back="${v.back}" style="font-size:17px">‹ Back</button>` : '') + `<h1>${esc(v.title)}</h1>` + (v.right || '');
   $('#view').innerHTML = v.body;
@@ -991,7 +1031,11 @@ const acts = {
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   },
   importData(){ $('#importFile').click(); },
-  setTheme(el){ db.settings.theme = el.dataset.theme === 'light' ? 'light' : 'dark'; save(); applyTheme(); render(false); },
+  calPrev(){ calM--; if (calM < 0) { calM = 11; calY--; } render(false); },
+  calNext(){ calM++; if (calM > 11) { calM = 0; calY++; } render(false); },
+  calToday(){ const n = new Date(); calY = n.getFullYear(); calM = n.getMonth(); calSel = iso(n); render(false); },
+  calPick(el){ calSel = el.dataset.date; render(false); },
+  delDrill(el){ if (!confirm('Delete this drill date?')) return; db.drills = db.drills.filter(x => x.id !== el.dataset.id); save(); goBack('#/calendar'); toast('Drill deleted'); },  setTheme(el){ db.settings.theme = el.dataset.theme === 'light' ? 'light' : 'dark'; save(); applyTheme(); render(false); },
   async togglePush(){
     if (typeof Notification === 'undefined') return toast('This browser does not support notifications');
     if (db.settings.push && Notification.permission === 'granted') { db.settings.push = false; save(); render(false); return toast('Push notifications off'); }
@@ -1026,7 +1070,14 @@ const forms = {
     s.nextCounsel = o.nextCounsel || '';   // blank means: last counseling plus the default days
     save(); goBack(f.dataset.back || '#/counsel'); toast('Counseling saved');
   },
-  task(f, o){
+  drill(f, o){
+    if (!o.title || !o.date) return toast('Add a title and a start date');
+    if (o.end && o.end < o.date) return toast('The end date is before the start date');
+    const rec = { title:o.title, date:o.date, end:o.end || '', note:o.note || '' }, id = f.dataset.id;
+    if (id) Object.assign(db.drills.find(x => x.id === id), rec); else db.drills.push(Object.assign({ id: uid() }, rec));
+    calSel = o.date; calY = +o.date.slice(0, 4); calM = +o.date.slice(5, 7) - 1;
+    save(); goBack('#/calendar'); toast('Drill saved');
+  },  task(f, o){
     if (!o.title) return;
     db.tasks.push({id: uid(), title:o.title, due:o.due, sid:o.sid, done:false});
     save(); render(); toast('Task added');
