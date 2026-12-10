@@ -384,12 +384,12 @@ function accountSummary(){
 const PLATOON_NAMES = ['Headquarters', '1st Platoon', '2nd Platoon', '3rd Platoon', '4th Platoon', 'Maintenance'];
 function viewAccount(){
   const C = window.Cloud, back = '#/more';
-  if (!C) return {title:'Account & Unit', back, body: `<div style="margin-top:14px">${empty('Online features did not load. Check your connection and reopen the app.')}</div>`};
+  if (!C) return {title:'Unit', back, body: `<div style="margin-top:14px">${empty('Online features did not load. Check your connection and reopen the app.')}</div>`};
   const s = C.S;
-  if (!s.ready) return {title:'Account & Unit', back, body: `<div style="margin-top:14px">${empty('Connecting…')}</div>`};
+  if (!s.ready) return {title:'Unit', back, body: `<div style="margin-top:14px">${empty('Connecting…')}</div>`};
   const p = db.profile;
   if (!s.user) {
-    return {title:'Account & Unit', back, body: `<form data-form="signin" class="card form" style="margin-top:14px">
+    return {title:'Unit', back, body: `<form data-form="signin" class="card form" style="margin-top:14px">
       ${field({k:'email', l:'Email', t:'email', ac:'email'}, '')}
       ${field({k:'password', l:'Password (8+ characters)', t:'password', ac:'current-password'}, '')}
       <button class="btn pri block" type="submit">Sign in</button>
@@ -400,7 +400,6 @@ function viewAccount(){
   let body = '';
   if (s.error) body += `<div class="card note r" style="margin-top:14px">${esc(s.error)}</div>`;
   if (s.notice) body += `<div class="card note a" style="margin-top:14px">${esc(s.notice)}</div>`;
-  body += `<div class="card" style="margin-top:14px"><b>${esc(s.user.email)}</b><div class="note">Signed in</div></div>`;
   const uic = unitById(p.uic) ? p.uic : '';   // the unit chosen in the profile (an id from the official list)
   const un = id => esc(unitName(id));
   if (!s.me || !s.me.uic) {
@@ -439,8 +438,7 @@ function viewAccount(){
     }
     body += `<button class="btn danger block" data-act="leaveUnit" style="margin-top:22px">Leave unit</button>`;
   }
-  body += `<button class="btn block" data-act="signOut" style="margin-top:22px">Sign out</button>`;
-  return {title:'Account & Unit', back, body};
+  return {title:'Unit', back, body};
 }
 // ---------- Unit Leadership: approve joiners, manage the leadership group, remove people ----------
 function viewLeadership(){
@@ -470,7 +468,7 @@ function viewOwner(){
 function viewInbox(){
   const C = window.Cloud, items = C ? C.S.inbox : [];
   let body = items.length ? `<div style="margin-top:14px" class="list">${items.map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><div class="main" style="${i.read ? 'color:var(--mut)' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
-    : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in under Account &amp; Unit to receive alerts.')}</div>`;
+    : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in to receive alerts.')}</div>`;
   return {title:'Alerts', back:'#/more', body};
 }
 // Copy new platoon members' profiles into the leader's local roster (private leader data stays local).
@@ -736,7 +734,7 @@ function peopleSorted(){
 }
 function viewUnit(){
   const s = window.Cloud && Cloud.S;
-  if (!s || s.access !== 'approved') return {title:'Unit Directory', back:'#/account', body: `<div style="margin-top:14px">${empty('You need to be approved into a unit first.<br><br><button class="btn pri" data-go="#/account">Account &amp; Unit</button>')}</div>`};
+  if (!s || s.access !== 'approved') return {title:'Unit Directory', back:'#/account', body: `<div style="margin-top:14px">${empty('You need to be approved into a unit first.<br><br><button class="btn pri" data-go="#/account">Go to Unit</button>')}</div>`};
   const ppl = peopleSorted(), groups = {};
   ppl.forEach(p => (groups[p.platoonName || 'No platoon yet'] = groups[p.platoonName || 'No platoon yet'] || []).push(p));
   let body = ppl.length > 6 ? `<input class="search" id="rq" type="search" placeholder="Search name, MOS, platoon…">` : '';
@@ -791,7 +789,7 @@ function viewMore(){
   let body = signedIn ? `<div class="card" style="margin-top:14px;display:flex;align-items:center;gap:10px"><div class="main" style="flex:1;min-width:0"><b>Signed in</b><div class="note" style="overflow:hidden;text-overflow:ellipsis">${esc(Cloud.S.user.email)}</div></div><button class="btn danger" data-act="signOut">Sign out</button></div>` : '';
   body += `<h2>Profile</h2><div class="list">
       <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([db.me.position, p.uic ? unitName(p.uic) : ''].filter(Boolean).join(' · ') || 'Name, rank and unit')}</div></div><span class="chev">›</span></button>
-      <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/account"><div class="main"><b>Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
       ${window.Cloud && Cloud.isUnitLeader() ? `<button class="row" data-go="#/leadership"><div class="main"><b>Unit Leadership</b><div class="sub">${Cloud.S.requests.length ? Cloud.S.requests.length + ' waiting for approval' : 'Approve joiners, manage leaders'}</div></div>${Cloud.S.requests.length ? `<span class="pill r">${Cloud.S.requests.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
       ${window.Cloud && Cloud.S.isOwner ? `<button class="row" data-go="#/owner"><div class="main"><b>Owner: verify units</b><div class="sub">${Cloud.S.unverified.length ? Cloud.S.unverified.length + ' waiting' : 'No units waiting'}</div></div>${Cloud.S.unverified.length ? `<span class="pill r">${Cloud.S.unverified.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
       <button class="row" data-go="#/inbox"><div class="main"><b>Alerts</b><div class="sub">${esc(window.Cloud && Cloud.S.user ? (Cloud.unread() ? Cloud.unread() + ' new' : 'No new alerts') : 'Sign in to receive alerts')}</div></div>${window.Cloud && Cloud.unread() ? `<span class="pill r">${Cloud.unread()}</span>` : ''}<span class="chev">›</span></button>
