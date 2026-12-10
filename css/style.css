@@ -34,6 +34,9 @@ h2 small{font-size:13px;color:var(--acc)}
 .fld span{display:block;font-size:13px;color:var(--mut);margin-bottom:4px}
 .fld input,.fld select,.fld textarea{width:100%;background:var(--card2);color:var(--tx);border:1px solid var(--line);border-radius:9px;padding:10px;font:16px inherit;font-family:inherit;outline:none;-webkit-appearance:none;appearance:none;min-height:42px}
 .fld textarea{resize:vertical}
+.dsel-row{display:flex;gap:8px}
+.dsel-row select{flex:1 1 0;min-width:0;padding-left:8px;padding-right:8px}
+.dsel-row select:nth-child(3){flex:1.2 1 0}
 .fld input:focus,.fld select:focus,.fld textarea:focus{border-color:var(--acc)}
 input[type=date]{display:block}
 .kv>div{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--line)}

@@ -114,8 +114,26 @@ function empty(msg){ return `<div class="empty">${msg}</div>`; }
 function soldierOpts(){ return sortSoldiers(db.soldiers).map(s => ({v:s.id, l:fullNm(s)})); }
 
 // ---------- forms ----------
+// Dates use three dropdowns (Month, Day, Year) instead of the phone's month/year-only picker.
+// A hidden field named like the date holds the YYYY-MM-DD value that the forms read.
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function dateField(f, v){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''), Y = m ? +m[1] : 0, M = m ? +m[2] : 0, D = m ? +m[3] : 0, cy = new Date().getFullYear();
+  const years = []; for (let y = cy + 15; y >= cy - 80; y--) years.push(y); if (Y && !years.includes(Y)) years.push(Y);
+  const sel = (part, ph, opts, cur) => `<select class="dsel" data-part="${part}" aria-label="${esc(f.l)} ${part}" ${f.req ? 'required' : ''}><option value="">${ph}</option>${opts.map(o => `<option value="${o[0]}" ${o[0] === cur ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>`;
+  return `<div class="fld dategrp" data-dk="${f.k}"><span>${esc(f.l)}</span><div class="dsel-row">
+    ${sel('m', 'Month', MONTHS.map((n, i) => [i + 1, n]), M)}${sel('d', 'Day', Array.from({length:31}, (_, i) => [i + 1, i + 1]), D)}${sel('y', 'Year', years.map(y => [y, y]), Y)}
+    </div><input type="hidden" name="${f.k}" value="${esc(v)}"></div>`;
+}
+function syncDate(grp){
+  const g = p => +grp.querySelector(`[data-part=${p}]`).value, ds = grp.querySelector('[data-part=d]');
+  let m = g('m'), d = g('d'), y = g('y');
+  if (m && d) { const max = new Date(y || 2000, m, 0).getDate(); if (d > max) { d = max; ds.value = max; } }   // Feb 30 becomes Feb 28/29
+  grp.querySelector('input[type=hidden]').value = (m && d && y) ? `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}` : '';
+}
 function field(f, v){
   const id = 'f_' + f.k; let input;
+  if (f.t === 'date') return dateField(f, v);
   if (f.t === 'select') {
     const opts = [{v:'',l:'—'}, ...f.o.map(o => typeof o === 'string' ? {v:o,l:o} : o)];
     input = `<select name="${f.k}" id="${id}" ${f.req?'required':''}>${opts.map(o => `<option value="${esc(o.v)}" ${o.v === (v ?? '') ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select>`;
@@ -305,7 +323,7 @@ function viewTasks(){
   const done = db.tasks.filter(t => t.done).sort((a,b) => (b.doneAt||0) - (a.doneAt||0));
   let body = `<form data-form="task" class="card form" style="margin-top:14px">
       ${field({k:'title', l:'New task', req:1, ph:'e.g. Turn in DA 31s to CO'}, '')}
-      <div class="inline" style="margin-top:8px">${field({k:'due', l:'Due', t:'date'}, '')}${field({k:'sid', l:'Soldier (optional)', t:'select', o:soldierOpts()}, '')}</div>
+      <div style="margin-top:8px">${field({k:'due', l:'Due', t:'date'}, '')}${field({k:'sid', l:'Soldier (optional)', t:'select', o:soldierOpts()}, '')}</div>
       <button class="btn pri block" type="submit">Add task</button></form>`;
   body += `<h2>Open <small>${open.length || ''}</small></h2>` + (open.length ? `<div class="list">${open.map(taskRow).join('')}</div>` : empty('Nothing open.'));
   if (done.length) body += `<h2>Completed <button class="btn ghost" data-act="clearDone">Clear</button></h2><div class="list">${done.slice(0,30).map(taskRow).join('')}</div>`;
@@ -1061,6 +1079,7 @@ document.addEventListener('click', e => {
   if (b) goBack(b.dataset.back);
 });
 document.addEventListener('submit', e => { e.preventDefault(); const f = e.target; forms[f.dataset.form] && forms[f.dataset.form](f, readForm(f)); });
+document.addEventListener('change', e => { if (e.target.classList && e.target.classList.contains('dsel')) syncDate(e.target.closest('.dategrp')); });
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.status) { const s = getS(el.dataset.status); s.status = el.value; save(); render(); toast(`${nm(s)}: ${el.value}`); }
