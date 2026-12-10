@@ -343,7 +343,7 @@ const PROFILE_FIELDS = [
 const UIC_RE = /^[A-Z0-9]{6}$/;
 function viewProfile(){
   const body = `<form data-form="profile">${formBody(PROFILE_FIELDS, db.profile)}
-    <div class="card note" style="margin-top:14px">Your UIC (Unit Identification Code) identifies your unit. Later, everyone who enters the same UIC will be able to connect with you here. For now your profile is saved on this phone only.</div>
+    <div class="card note" style="margin-top:14px">Your UIC (Unit Identification Code) identifies your unit. Everyone who enters the same UIC can see your name, rank, MOS, phone and emails in the Unit Directory. Your leader's book stays on this phone.</div>
     <button class="btn pri block" type="submit">Save profile</button></form>`;
   return {title:'My Profile', back:'#/more', body};
 }
@@ -368,7 +368,7 @@ function viewAccount(){
       <button class="btn pri block" type="submit">Sign in</button>
       <button class="btn block" type="button" data-act="signUp">Create account</button>
       <button class="btn ghost" type="button" data-act="resetPw" style="margin-top:8px">Forgot password?</button></form>
-      <p class="note" style="margin-top:14px">Sign in to connect with your unit. Only your profile (rank, name, position, MOS, phone, email) is shared, and only with the leaders of the platoon you join. Your leader's book stays on this phone.</p>`};
+      <p class="note" style="margin-top:14px">Sign in to connect with your unit. Only your profile (rank, name, position, MOS, phone, emails) is shared, with the people in your unit. Your leader's book stays on this phone.</p>`};
   }
   let body = '';
   if (s.error) body += `<div class="card note r" style="margin-top:14px">${esc(s.error)}</div>`;
@@ -394,7 +394,7 @@ function viewAccount(){
     } else {
       const pl = s.platoon, lead = C.isLeader();
       body += `<h2>Your platoon</h2><div class="card"><div style="font-size:20px;font-weight:700">${esc(pl.name)}</div><div class="note">${esc(Object.values(pl.leaderInfo || {}).join(' · '))}</div>
-        <p class="note">${lead ? 'You are a leader here. New members alert you and appear on your Roster automatically.' : 'The platoon leaders were alerted when you joined and can see your profile.'}</p></div>`;
+        <p class="note">${lead ? 'You are a leader here. New members alert you and appear on your Roster automatically.' : 'The platoon leaders were alerted when you joined.'}</p></div>`;
       if (lead) {
         const others = s.members.filter(m => m.uid !== s.user.uid);
         body += `<h2>Members <small>${others.length}</small></h2>` + (others.length ? `<div class="list">${others.map(m => `<div class="row"><div class="main"><b>${esc(nm(m))}${m.first ? ', ' + esc(m.first) : ''}</b><div class="sub">${esc(m.position || '')}${pl.leaders.includes(m.uid) ? ' · leader' : ''}</div></div>${pl.leaders.includes(m.uid) ? '' : `<button class="btn" data-act="makeLeader" data-id="${m.uid}">Make leader</button>`}<button class="btn danger" data-act="removeMember" data-id="${m.uid}">Remove</button></div>`).join('')}</div>` : empty('Nobody else has joined yet. Share your UIC with your soldiers.'));
@@ -493,7 +493,7 @@ function claimProfile(){
 function viewProfileSetup(){
   const fields = PROFILE_FIELDS.filter(f => REQUIRED.includes(f.k));
   return `<div class="gate" style="max-width:440px"><div class="gate-logo">GB</div><h1>Welcome</h1><p class="gate-sub">Set up your profile</p>
-    <p class="note" style="text-align:center">Fill in the basics to continue. Only the leaders of the platoon you join can see them.</p>
+    <p class="note" style="text-align:center">Fill in the basics to continue. Everyone in your unit (everyone who enters the same UIC) can see them.</p>
     <form id="setupForm" data-form="setup" class="card form">${fields.map(f => field(f, db.profile[f.k])).join('')}
       <div id="setupMsg" class="gate-msg" role="alert"></div>
       <button class="btn pri block" type="submit">Save and continue</button></form>
@@ -514,6 +514,37 @@ window.onCloudChange = () => {
   if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
   render(false);
 };
+// ---------- unit directory: basic profiles of everyone connected to the same UIC ----------
+function peopleSorted(){
+  return [...(window.Cloud ? Cloud.S.people : [])].sort((a,b) => rankIdx(b.rank) - rankIdx(a.rank) || (a.last||'').localeCompare(b.last||''));
+}
+function viewUnit(){
+  const s = window.Cloud && Cloud.S;
+  if (!s || !s.me || !s.me.uic) return {title:'Unit Directory', back:'#/more', body: `<div style="margin-top:14px">${empty('Connect to your unit first.<br><br><button class="btn pri" data-go="#/account">Account &amp; Unit</button>')}</div>`};
+  const ppl = peopleSorted(), groups = {};
+  ppl.forEach(p => (groups[p.platoonName || 'No platoon yet'] = groups[p.platoonName || 'No platoon yet'] || []).push(p));
+  let body = ppl.length > 6 ? `<input class="search" id="rq" type="search" placeholder="Search name, MOS, platoon…">` : '';
+  for (const [g, arr] of Object.entries(groups)) {
+    body += `<div class="grp"><h2>${esc(g)} <small>${arr.length}</small></h2><div class="list">${arr.map(p => {
+      const srch = [p.rank, p.first, p.last, p.mos, p.position, p.platoonName].join(' ').toLowerCase();
+      return `<button class="row" data-go="#/person/${esc(p.uid)}" data-s="${esc(srch)}"><div class="main"><b>${esc(nm(p))}</b>${p.first ? ', ' + esc(p.first) : ''}<div class="sub">${esc([p.position, p.mos].filter(Boolean).join(' · ') || '—')}</div></div><span class="chev">›</span></button>`;
+    }).join('')}</div></div>`;
+  }
+  if (!ppl.length) body += `<div style="margin-top:14px">${empty('Nobody is listed yet.')}</div>`;
+  return {title:'Unit ' + s.me.uic, back:'#/more', body};
+}
+function viewPerson(uid){
+  const p = (window.Cloud ? Cloud.S.people : []).find(x => x.uid === uid);
+  if (!p) return {title:'Not found', back:'#/unit', body: `<div style="margin-top:14px">${empty('That person is no longer in the unit.')}</div>`};
+  const ph = (p.phone || '').replace(/[^\d+]/g, '');
+  const rows = [['Rank', p.rank], ['MOS', p.mos], ['Duty position', p.position], ['Platoon', p.platoonName], ['Phone', p.phone && `<a href="tel:${esc(ph)}">${esc(p.phone)}</a>`],
+    ['Military email', p.milEmail && `<a href="mailto:${esc(p.milEmail)}">${esc(p.milEmail)}</a>`], ['Civilian email', p.email && `<a href="mailto:${esc(p.email)}">${esc(p.email)}</a>`]]
+    .filter(r => r[1]).map(r => `<div><dt>${r[0]}</dt><dd>${['Phone','Military email','Civilian email'].includes(r[0]) ? r[1] : esc(r[1])}</dd></div>`).join('');
+  const body = `<div class="card hero"><div class="nm">${esc(nm(p))}${p.first ? ', ' + esc(p.first) : ''}</div><div class="ps">${esc([p.position, p.platoonName].filter(Boolean).join(' · ') || 'No platoon yet')}</div>
+    ${ph || p.milEmail || p.email ? `<div class="qa">${ph ? `<a class="btn" href="tel:${esc(ph)}">Call</a><a class="btn" href="sms:${esc(ph)}">Text</a>` : ''}${p.milEmail || p.email ? `<a class="btn" href="mailto:${esc(p.milEmail || p.email)}">Email</a>` : ''}</div>` : ''}</div>
+    <div class="card kv" style="margin-top:14px">${rows}</div>`;
+  return {title: nm(p), back:'#/unit', body};
+}
 function chainSorted(){ return [...db.chain].sort((a,b) => (a.order||0) - (b.order||0)); }
 function viewChain(){
   const p = db.profile, me = [p.rank, p.last].filter(Boolean).join(' ');
@@ -545,6 +576,7 @@ function viewMore(){
   body += `<h2>Profile</h2><div class="list">
       <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([p.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, position and UIC')}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${esc(window.Cloud && Cloud.S.me && Cloud.S.me.uic ? Cloud.S.people.length + ' in unit ' + Cloud.S.me.uic : 'Connect to your unit to see it')}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/inbox"><div class="main"><b>Alerts</b><div class="sub">${esc(window.Cloud && Cloud.S.user ? (Cloud.unread() ? Cloud.unread() + ' new' : 'No new alerts') : 'Sign in to receive alerts')}</div></div>${window.Cloud && Cloud.unread() ? `<span class="pill r">${Cloud.unread()}</span>` : ''}<span class="chev">›</span></button>
       <button class="row" data-go="#/chain"><div class="main"><b>Chain of Command</b><div class="sub">${esc(chainSorted().filter(c => c.name).length + ' of ' + db.chain.length + ' filled in')}</div></div><span class="chev">›</span></button></div>`;
   body += `<h2>Notes <button class="btn" data-go="#/note/new">+ New</button></h2>`;
@@ -604,11 +636,13 @@ function render(scroll){
       if (window.Cloud && Cloud.S.me && Cloud.S.me.uic && !Cloud.S.platoon && !Cloud.S.platoonsLoaded) Cloud.loadPlatoons().catch(e => { Cloud.S.platoonsLoaded = true; Cloud.S.error = Cloud.msg(e); });
       v = viewAccount(); break;
     case 'inbox': v = viewInbox(); break;
+    case 'unit': v = viewUnit(); break;
+    case 'person': v = viewPerson(b); break;
     case 'chain': v = b === 'new' ? viewChainForm(null) : b ? viewChainForm(b) : viewChain(); break;
     case 'note': v = viewNote(b === 'new' ? null : b); break;
     default: v = viewHome();
   }
-  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more'}[a] || (['roster','counsel','tasks','more'].includes(a) ? a : 'home');
+  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more', unit:'more', person:'more'}[a] || (['roster','counsel','tasks','more'].includes(a) ? a : 'home');
   document.querySelectorAll('nav.tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === tab));
   $('#hdr').innerHTML = (v.back ? `<button class="btn ghost" data-back="${v.back}" style="font-size:17px">‹ Back</button>` : '') + `<h1>${esc(v.title)}</h1>` + (v.right || '');
   $('#view').innerHTML = v.body;

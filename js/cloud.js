@@ -21,7 +21,7 @@ const auth = getAuth(app);
 const fs = getFirestore(app);
 
 // S is the live state the screens read from.
-const S = { ready:false, user:null, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], inbox:[], error:'' };
+const S = { ready:false, user:null, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'' };
 let unsubs = [];
 const notify = () => { if (window.onCloudChange) window.onCloudChange(); };
 const SHARED = ['rank','first','last','position','mos','phone','email','milEmail'];
@@ -49,15 +49,28 @@ function stopAll(){ unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs =
 async function loadMe(){
   const snap = await getDoc(doc(fs, 'users', me()));
   S.me = snap.exists() ? snap.data() : null;
-  S.unit = null; S.platoon = null; S.members = [];
+  S.unit = null; S.platoon = null; S.members = []; S.people = [];
   stopAll();
   if (S.me && S.me.uic) {
     const u = await getDoc(doc(fs, 'units', S.me.uic));
     S.unit = u.exists() ? u.data() : null;
     subscribeInbox();
+    subscribePeople();
     if (S.me.platoonId) await loadPlatoon();
+    await ensurePeople();
   }
   notify();
+}
+
+// The unit directory: every member of a UIC can see everyone else's basic profile.
+const personRef = () => doc(fs, 'units', S.me.uic, 'people', me());
+function cleanPub(){ const p = pub(), o = {}; for (const k in p) if (p[k]) o[k] = p[k]; return o; }   // never overwrite online values with blanks
+async function ensurePeople(){
+  try { await setDoc(personRef(), Object.assign(cleanPub(), { uid: me(), platoonId: S.me.platoonId || null, platoonName: S.platoon ? S.platoon.name : '' }), { merge: true }); }
+  catch (e) { /* the directory is best effort */ }
+}
+function subscribePeople(){
+  unsubs.push(onSnapshot(collection(fs, 'units', S.me.uic, 'people'), s => { S.people = s.docs.map(d => ({ uid: d.id, ...d.data() })); notify(); }, () => {}));
 }
 
 async function loadPlatoon(){
@@ -81,7 +94,7 @@ function subscribeInbox(){
 
 onAuthStateChanged(auth, async user => {
   stopAll();
-  Object.assign(S, { ready:false, user, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], inbox:[], error:'', notice:'' });
+  Object.assign(S, { ready:false, user, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'', notice:'' });
   if (user) { try { await loadMe(); } catch (e) { S.error = msg(e); } }
   S.ready = true;
   notify();
@@ -107,6 +120,7 @@ const Cloud = {
     if (!UIC_RE.test(uic)) throw new Error('Add a valid 6-character UIC to your profile first.');
     if (!p.last) throw new Error('Add your name to your profile first.');
     if (S.me && S.me.platoonId) await Cloud.leavePlatoon(true);
+    if (S.me && S.me.uic && S.me.uic !== uic) { try { await deleteDoc(personRef()); } catch (e) {} }
     const uref = doc(fs, 'units', uic);
     const snap = await getDoc(uref);
     if (!snap.exists()) await setDoc(uref, { adminUid: me(), createdAt: serverTimestamp() });
@@ -115,6 +129,7 @@ const Cloud = {
   },
   async leaveUnit(){
     if (S.me && S.me.platoonId) await Cloud.leavePlatoon(true);
+    if (S.me && S.me.uic) { try { await deleteDoc(personRef()); } catch (e) {} }
     await deleteDoc(doc(fs, 'users', me()));
     S.platoonsLoaded = false; await loadMe();
   },
@@ -184,6 +199,7 @@ const Cloud = {
     const p = pub();
     await updateDoc(doc(fs, 'users', me()), Object.assign({}, p, { updatedAt: serverTimestamp() }));
     if (S.me.platoonId) await setDoc(doc(fs, 'units', S.me.uic, 'platoons', S.me.platoonId, 'members', me()), p, { merge: true });
+    await ensurePeople();
   },
 
   markRead: id => updateDoc(doc(fs, 'inbox', me(), 'items', id), { read: true }),
