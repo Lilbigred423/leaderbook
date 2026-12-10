@@ -39,8 +39,6 @@ const SOLDIER_FIELDS = [
   {k:'acftDate',l:'AFT date',t:'date'},
   {k:'weapon',l:'Weapon qual',t:'select',o:['Expert','Sharpshooter','Marksman','Unqualified']},
   {k:'qualDate',l:'Qual date',t:'date'},
-  {k:'bodyComp',l:'Body comp (AR 600-9)',t:'select',o:['Pass','Fail','Exempt']},
-  {k:'bodyCompDate',l:'Body comp date',t:'date'},
   {k:'pha',l:'PHA date',t:'date'},
   {sec:'Career'},
   {k:'schools',l:'Schools / Courses',t:'area'},
@@ -77,8 +75,8 @@ function normalize(d){
   }
   out.counselings = [];
   // Medical details were removed. Only the PHA date is kept.
-  out.soldiers.forEach(s => ['profile','profileExp','medpros','dental'].forEach(k => { delete s[k]; }));
-  ['blood','profile','profileNote','profileExp','medpros','dental'].forEach(k => { delete out.me[k]; });
+  out.soldiers.forEach(s => ['profile','profileExp','medpros','dental','bodyComp','bodyCompDate'].forEach(k => { delete s[k]; }));
+  ['blood','profile','profileNote','profileExp','medpros','dental','bodyComp','bodyCompDate'].forEach(k => { delete out.me[k]; });   // body composition removed (the standard is now waist-to-height)
   return out;
 }
 function load(){ try { return normalize(JSON.parse(localStorage.getItem(KEY) || '{}')); } catch(e){ return blank(); } }
@@ -181,7 +179,6 @@ function alerts(){
     if (s.ets) { const d = daysUntil(s.ets); if (d >= 0 && d <= 120) out.push({lvl: d <= 60 ? 'red' : 'amber', t:n, sub:`ETS in ${d} days (${mil(s.ets)})`, go}); }
     if (!s.acftDate) missing.push('AFT'); else { const d = daysSince(s.acftDate); if (d > 180) out.push({lvl:'red', t:n, sub:`AFT is ${d} days old`, go}); }
     if (!s.qualDate) missing.push('weapon qual'); else { const d = daysSince(s.qualDate); if (d > 365) out.push({lvl:'red', t:n, sub:`Weapon qual is ${d} days old`, go}); }
-    if (s.bodyComp === 'Fail') out.push({lvl:'red', t:n, sub:'Failed body composition', go});
     if (s.pha) { const d = daysSince(s.pha); if (d > 365) out.push({lvl:'amber', t:n, sub:`PHA is ${d} days old`, go}); }
     if (s.dob) { const d = nextBday(s.dob); if (d <= 14) out.push({lvl:'blue', t:n, sub: d === 0 ? 'Birthday today' : `Birthday in ${d} days (${mil(s.dob).slice(0,5)})`, go}); }
     if (missing.length) out.push({lvl:'amber', t:n, sub:'No record: ' + missing.join(', '), go});
@@ -236,7 +233,7 @@ function fmtVal(f, v, s){
     let extra = '';
     if (f.k === 'dob') extra = ` · age ${age(v)}`;
     else if (f.k === 'ets') { const d = daysUntil(v); extra = d >= 0 ? ` · in ${d} days` : ` · ${-d} days ago`; }
-    else if (['acftDate','aftDate','qualDate','bodyCompDate','arrived','pha'].includes(f.k)) extra = ` · ${daysSince(v)} days ago`;
+    else if (['acftDate','aftDate','qualDate','arrived','pha'].includes(f.k)) extra = ` · ${daysSince(v)} days ago`;
     return esc(mil(v)) + `<span style="color:var(--mut)">${extra}</span>`;
   }
   if (f.t === 'tel') return `<a href="tel:${esc(v.replace(/[^\d+]/g,''))}">${esc(v)}</a>`;
@@ -603,8 +600,6 @@ const ME_SECTIONS = [
     {k:'aftDate', l:'AFT date', t:'date'},
     {k:'height', l:'Height (inches)', t:'number'},
     {k:'weight', l:'Weight (lbs)', t:'number'},
-    {k:'bodyComp', l:'Body composition (AR 600-9)', t:'select', o:['Pass','Fail','Exempt']},
-    {k:'bodyCompDate', l:'Body composition date', t:'date'},
     {k:'weaponType', l:'Weapon', ph:'e.g. M4, M17'},
     {k:'weapon', l:'Qualification', t:'select', o:['Expert','Sharpshooter','Marksman','Unqualified']},
     {k:'weaponScore', l:'Score', t:'number'},
@@ -682,7 +677,6 @@ function meAlerts(){
   else { const d = daysSince(m.aftDate); if (d > 180) out.push({lvl:'red', t:'AFT', sub:`Last AFT was ${d} days ago`, go:go('fitness')}); }
   if (!m.qualDate) out.push({lvl:'amber', t:'Weapon qualification', sub:'No qualification recorded', go:go('fitness')});
   else { const d = daysSince(m.qualDate); if (d > 365) out.push({lvl:'red', t:'Weapon qualification', sub:`Last qualified ${d} days ago`, go:go('fitness')}); }
-  if (m.bodyComp === 'Fail') out.push({lvl:'red', t:'Body composition', sub:'Marked as failed', go:go('fitness')});
   if (m.pha) { const d = daysSince(m.pha); if (d > 365) out.push({lvl:'amber', t:'Health assessment (PHA)', sub:`Last one was ${d} days ago`, go:go('medical')}); }
   if (m.dob) { const d = nextBday(m.dob); if (d <= 7) out.push({lvl:'blue', t:'Birthday', sub: d === 0 ? 'Today!' : `In ${d} days`, go:go('personal')}); }
   const order = {red:0, amber:1, blue:2};
@@ -894,7 +888,7 @@ const acts = {
     const d = n => iso(new Date(Date.now() + n * DAY));
     const mk = (o) => Object.assign({id: uid(), status:'Present'}, o);
     const s = [
-      mk({rank:'SSG', last:'Rivera', first:'Marcus', position:'Squad Leader', squad:'1st SQD', mos:'11B', dob:d(-11000), ets:d(400), acft:512, acftDate:d(-40), weapon:'Expert', qualDate:d(-90), bodyComp:'Pass', phone:'555-0101'}),
+      mk({rank:'SSG', last:'Rivera', first:'Marcus', position:'Squad Leader', squad:'1st SQD', mos:'11B', dob:d(-11000), ets:d(400), acft:512, acftDate:d(-40), weapon:'Expert', qualDate:d(-90), phone:'555-0101'}),
       mk({rank:'SGT', last:'Chen', first:'Alyssa', position:'Team Leader', squad:'1st SQD', mos:'11B', dob:(() => { const t = new Date(Date.now() + 5 * DAY); t.setFullYear(t.getFullYear() - 24); return iso(t); })(), ets:d(75), acft:468, acftDate:d(-200), weapon:'Sharpshooter', qualDate:d(-120)}),
       mk({rank:'SPC', last:'Okafor', first:'David', position:'Automatic Rifleman', squad:'1st SQD', mos:'11B', status:'Leave', acft:430, acftDate:d(-30), weapon:'Marksman', qualDate:d(-400)}),
       mk({rank:'PFC', last:'Lindqvist', first:'Emma', position:'Rifleman', squad:'2nd SQD', mos:'11B'})
