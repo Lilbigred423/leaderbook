@@ -205,6 +205,12 @@ function viewHome(){
       <div class="stat" data-go="#/perstat"><b class="g">${present}</b><span>Present</span></div>
       <div class="stat" data-go="#/perstat"><b class="${s.length - present ? 'a' : ''}">${s.length - present}</b><span>Away</span></div>
     </div>
+    <div class="list" style="margin-top:14px">
+      <button class="row" data-go="#/roster"><div class="main"><b>Roster</b><div class="sub">${s.length} soldier${s.length === 1 ? '' : 's'}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/tasks"><div class="main"><b>Tasks</b><div class="sub">${db.tasks.filter(t => !t.done).length} open</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/chain"><div class="main"><b>Chain of Command</b><div class="sub">${chainSorted().filter(c => c.name).length} of ${db.chain.length} filled in</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/account"><div class="main"><b>Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
+    </div>
     <h2>Alerts <small>${al.length || ''}</small></h2>`;
   if (!s.length) body += empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`);
   else body += al.length ? `<div class="list">${al.map(alertRow).join('')}</div>` : empty('All clear. Nothing needs attention.');
