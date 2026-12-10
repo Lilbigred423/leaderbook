@@ -25,7 +25,8 @@ const SOLDIER_FIELDS = [
   {k:'ets',l:'ETS',t:'date'},
   {sec:'Contact'},
   {k:'phone',l:'Phone',t:'tel'},
-  {k:'email',l:'Email',t:'email'},
+  {k:'email',l:'Civilian email',t:'email'},
+  {k:'milEmail',l:'Military email',t:'email'},
   {k:'address',l:'Address',t:'area'},
   {sec:'Family / Emergency'},
   {k:'marital',l:'Marital status',t:'select',o:['Single','Married','Divorced','Separated','Widowed']},
@@ -327,13 +328,14 @@ function perstatText(){
 
 const PROFILE_FIELDS = [
   {sec:'About you'},
-  {k:'rank', l:'Rank', t:'select', o:RANKS},
-  {k:'first', l:'First name'},
+  {k:'rank', l:'Rank', t:'select', o:RANKS, req:1},
+  {k:'first', l:'First name', req:1},
   {k:'last', l:'Last name', req:1},
-  {k:'position', l:'Duty position', ph:'e.g. Platoon Sergeant'},
-  {k:'mos', l:'MOS'},
-  {k:'phone', l:'Phone', t:'tel'},
-  {k:'email', l:'Email', t:'email'},
+  {k:'mos', l:'MOS', req:1, ph:'e.g. 11B'},
+  {k:'phone', l:'Phone number', t:'tel', req:1, ac:'tel'},
+  {k:'milEmail', l:'Military email', t:'email', req:1, ph:'name@army.mil', ac:'email'},
+  {k:'email', l:'Civilian email', t:'email', req:1, ac:'email'},
+  {k:'position', l:'Duty position (optional)', ph:'e.g. Platoon Sergeant'},
   {sec:'Your unit'},
   {k:'unit', l:'Unit / platoon name', ph:'e.g. 1st PLT, B Co, 2-5 IN'},
   {k:'uic', l:'UIC', ph:'6 characters, e.g. WABC12'}
@@ -418,7 +420,7 @@ function syncRoster(){
   let changed = false;
   for (const m of st.members) {
     if (m.uid === st.user.uid) continue;
-    const f = {}; ['rank','first','last','position','mos','phone','email'].forEach(k => { if (m[k]) f[k] = m[k]; });
+    const f = {}; ['rank','first','last','position','mos','phone','email','milEmail'].forEach(k => { if (m[k]) f[k] = m[k]; });
     const s = db.soldiers.find(x => x.cloudUid === m.uid);
     if (!s) { db.soldiers.push(Object.assign({id: uid(), cloudUid: m.uid, status:'Present', squad:''}, f)); changed = true; }
     else for (const k in f) if (s[k] !== f[k]) { s[k] = f[k]; changed = true; }
@@ -476,6 +478,28 @@ async function gateSubmit(o){
 }
 setTimeout(() => { if (!window.Cloud) render(false); }, 8500);
 
+// ---------- required profile setup: new accounts fill in the basics before anything else ----------
+const REQUIRED = ['rank','first','last','mos','phone','milEmail','email'];
+function profileComplete(){ return REQUIRED.every(k => String(db.profile[k] || '').trim()); }
+// A profile on this phone belongs to the account that is signed in. A different account starts blank;
+// on a new phone the profile is restored from the online copy.
+function claimProfile(){
+  const C = window.Cloud, u = C.S.user.uid;
+  if (db.profile.uid && db.profile.uid !== u) { db.profile = {}; db.settings.counselor = ''; save(); }
+  const me = C.S.me;
+  if (me) for (const k of ['rank','first','last','position','mos','phone','milEmail','email','uic']) if (!db.profile[k] && me[k]) db.profile[k] = me[k];
+  if (db.profile.uid !== u) { db.profile.uid = u; save(); }
+}
+function viewProfileSetup(){
+  const fields = PROFILE_FIELDS.filter(f => REQUIRED.includes(f.k));
+  return `<div class="gate" style="max-width:440px"><div class="gate-logo">GB</div><h1>Welcome</h1><p class="gate-sub">Set up your profile</p>
+    <p class="note" style="text-align:center">Fill in the basics to continue. Only the leaders of the platoon you join can see them.</p>
+    <form id="setupForm" data-form="setup" class="card form">${fields.map(f => field(f, db.profile[f.k])).join('')}
+      <div id="setupMsg" class="gate-msg" role="alert"></div>
+      <button class="btn pri block" type="submit">Save and continue</button></form>
+    <button class="btn ghost" data-act="signOut" style="margin-top:10px">Sign out</button></div>`;
+}
+
 window.onCloudChange = () => {
   const g = isGated();
   if (g !== window.__wasGated) {
@@ -485,6 +509,7 @@ window.onCloudChange = () => {
   }
   if (g) { if (!$('#gateBtn')) render(false); return; }   // on the sign-in screen, leave the form alone
   syncRoster();
+  if ($('#setupForm') || $('form[data-form=profile]')) return;   // never wipe a half-filled profile form
   const el = document.activeElement;
   if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
   render(false);
@@ -515,7 +540,9 @@ function viewChainForm(id){
 function viewMore(){
   const notes = [...db.notes].sort((a,b) => (b.updated||0) - (a.updated||0));
   const p = db.profile, pn = [p.rank, p.first, p.last].filter(Boolean).join(' ');
-  let body = `<h2>Profile</h2><div class="list">
+  const signedIn = window.Cloud && Cloud.S.user;
+  let body = signedIn ? `<div class="card" style="margin-top:14px;display:flex;align-items:center;gap:10px"><div class="main" style="flex:1;min-width:0"><b>Signed in</b><div class="note" style="overflow:hidden;text-overflow:ellipsis">${esc(Cloud.S.user.email)}</div></div><button class="btn danger" data-act="signOut">Sign out</button></div>` : '';
+  body += `<h2>Profile</h2><div class="list">
       <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([p.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, position and UIC')}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/inbox"><div class="main"><b>Alerts</b><div class="sub">${esc(window.Cloud && Cloud.S.user ? (Cloud.unread() ? Cloud.unread() + ' new' : 'No new alerts') : 'Sign in to receive alerts')}</div></div>${window.Cloud && Cloud.unread() ? `<span class="pill r">${Cloud.unread()}</span>` : ''}<span class="chev">›</span></button>
@@ -554,9 +581,12 @@ let prevHash = null;
 function parts(){ return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean); }
 function render(scroll){
   const gated = isGated();
-  document.body.classList.toggle('gate-on', gated);
-  if (gated) {
-    $('#hdr').innerHTML = ''; $('#view').innerHTML = viewGate(); document.title = 'Sign in · The Green Book';
+  if (!gated) claimProfile();
+  const setup = !gated && !profileComplete();
+  document.body.classList.toggle('gate-on', gated || setup);
+  if (gated || setup) {
+    $('#hdr').innerHTML = ''; $('#view').innerHTML = gated ? viewGate() : viewProfileSetup();
+    document.title = (gated ? 'Sign in' : 'Set up profile') + ' · The Green Book';
     if (scroll) window.scrollTo(0, 0);
     return;
   }
@@ -718,10 +748,19 @@ const forms = {
     if (!o.last) return toast('Last name is required');
     o.uic = (o.uic || '').toUpperCase().replace(/\s+/g, '');
     if (o.uic && !UIC_RE.test(o.uic)) return toast('UIC must be 6 letters/numbers');
-    db.profile = o; save(); goBack('#/more'); toast('Profile saved');
+    db.profile = Object.assign({}, o, { uid: db.profile.uid }); save(); goBack('#/more'); toast('Profile saved');
     if (window.Cloud) Cloud.syncProfile().catch(() => {});
   },
   gate(f, o){ gateSubmit(o); },
+  setup(f, o){
+    const msg = t => { const el = $('#setupMsg'); if (el) el.textContent = t; };
+    const missing = REQUIRED.filter(k => !String(o[k] || '').trim());
+    if (missing.length) return msg('Please fill in every field.');
+    if (!/^\S+@\S+\.\S+$/.test(o.milEmail) || !/^\S+@\S+\.\S+$/.test(o.email)) return msg('Check that both email addresses are valid.');
+    db.profile = Object.assign({}, db.profile, o, { uid: Cloud.S.user.uid });
+    save(); if (window.Cloud) Cloud.syncProfile().catch(() => {});
+    location.hash = '#/home'; render(true); toast('Profile saved');
+  },
   signin(f, o){
     cloudAct(async () => {
       if (!o.email || !o.password) return toast('Enter your email and password');

@@ -24,7 +24,7 @@ const fs = getFirestore(app);
 const S = { ready:false, user:null, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], inbox:[], error:'' };
 let unsubs = [];
 const notify = () => { if (window.onCloudChange) window.onCloudChange(); };
-const SHARED = ['rank','first','last','position','mos','phone','email'];
+const SHARED = ['rank','first','last','position','mos','phone','email','milEmail'];
 const UIC_RE = /^[A-Z0-9]{6}$/;
 
 function pub(){ const p = (window.db_profile ? window.db_profile() : {}); const o = {}; SHARED.forEach(k => o[k] = p[k] || ''); return o; }
