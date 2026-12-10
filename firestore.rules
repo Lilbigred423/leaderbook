@@ -71,6 +71,12 @@ service cloud.firestore {
         allow delete: if signedIn() && (request.auth.uid == uid || isUnitLeader(uic) || isOwner());
       }
 
+      // Drill dates for the whole unit. Every approved member reads them. Only Unit Leadership adds, changes or removes them.
+      match /drills/{id} {
+        allow read: if isMember(uic);
+        allow create, update, delete: if isUnitLeader(uic);
+      }
+
       // Activity log of approvals, removals and leadership changes. Leaders only.
       match /log/{id} {
         allow read, create: if isUnitLeader(uic);

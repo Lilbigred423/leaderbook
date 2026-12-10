@@ -22,7 +22,7 @@ const fs = getFirestore(app);
 
 // S is the live state the screens read from.
 // access: 'none' (not requested, removed or denied), 'pending' (waiting for a leader) or 'approved'.
-const S = { ready:false, user:null, me:null, unit:null, access:'none', isOwner:false, requests:[], unverified:[], log:[], shared:{}, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'' };
+const S = { ready:false, user:null, me:null, unit:null, access:'none', isOwner:false, requests:[], unverified:[], log:[], shared:{}, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], drills:[], inbox:[], error:'' };
 const DAY = 864e5, INACTIVE_DAYS = 90;
 let unsubs = [];
 const notify = () => { if (window.onCloudChange) window.onCloudChange(); };
@@ -58,7 +58,7 @@ function stopAll(){ unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs =
 async function loadMe(){
   const snap = await getDoc(doc(fs, 'users', me()));
   S.me = snap.exists() ? snap.data() : null;
-  S.unit = null; S.platoon = null; S.members = []; S.people = []; S.access = 'none'; S.requests = []; S.log = []; S.shared = {}; S.unverified = [];
+  S.unit = null; S.platoon = null; S.members = []; S.people = []; S.drills = []; S.access = 'none'; S.requests = []; S.log = []; S.shared = {}; S.unverified = [];
   stopAll();
   try { const o = await getDoc(doc(fs, 'config', 'owner')); S.isOwner = o.exists() && o.data().uid === me(); } catch (e) { S.isOwner = false; }
   if (S.isOwner) unsubs.push(onSnapshot(query(collection(fs, 'units'), where('verified', '==', false)), s => { S.unverified = s.docs.map(d => ({ uic: d.id, ...d.data() })); notify(); }, () => {}));
@@ -98,6 +98,8 @@ async function ensurePeople(){
   catch (e) { /* the directory is best effort */ }
 }
 function subscribePeople(){
+  // Drill dates the unit's leadership entered. Every approved member can read them.
+  unsubs.push(onSnapshot(collection(fs, 'units', S.me.uic, 'drills'), s => { S.drills = s.docs.map(d => ({ id: d.id, ...d.data() })); notify(); }, () => {}));
   unsubs.push(onSnapshot(collection(fs, 'units', S.me.uic, 'people'), s => { S.people = s.docs.map(d => ({ uid: d.id, ...d.data() })); notify(); }, () => {}));
 }
 
@@ -124,7 +126,7 @@ function subscribeInbox(){
 
 onAuthStateChanged(auth, async user => {
   stopAll();
-  Object.assign(S, { ready:false, user, me:null, unit:null, access:'none', isOwner:false, requests:[], unverified:[], log:[], shared:{}, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], inbox:[], error:'', notice:'' });
+  Object.assign(S, { ready:false, user, me:null, unit:null, access:'none', isOwner:false, requests:[], unverified:[], log:[], shared:{}, platoon:null, platoons:[], platoonsLoaded:false, members:[], people:[], drills:[], inbox:[], error:'', notice:'' });
   if (user) { try { await loadMe(); } catch (e) { S.error = msg(e); } }
   S.ready = true;
   notify();
@@ -189,6 +191,14 @@ const Cloud = {
     await deleteDoc(doc(fs, 'users', me()));
     S.platoonsLoaded = false; await loadMe();
   },
+
+  // ----- Drill dates shared with the whole unit (Unit Leadership enters them) -----
+  async saveDrill(rec, id){
+    if (!isUnitLeader()) throw new Error('Only Unit Leadership can change the unit drill dates.');
+    const data = { title: rec.title, date: rec.date, end: rec.end || '', note: rec.note || '', byUid: me(), atMs: Date.now() };
+    if (id) await updateDoc(doc(uref(), 'drills', id), data); else await addDoc(collection(uref(), 'drills'), data);
+  },
+  async deleteDrill(id){ if (!isUnitLeader()) throw new Error('Only Unit Leadership can change the unit drill dates.'); await deleteDoc(doc(uref(), 'drills', id)); },
 
   // ----- Unit Leadership group -----
   isUnitLeader,

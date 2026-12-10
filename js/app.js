@@ -201,7 +201,7 @@ function alerts(){
     if (missing.length) out.push({lvl:'amber', t:n, sub:'No record: ' + missing.join(', '), go});
   }
   for (const t of db.tasks) if (!t.done && t.due && daysUntil(t.due) < 0) out.push({lvl:'red', t:'Task overdue', sub:`${t.title} (due ${mil(t.due)})`, go:'#/tasks'});
-  for (const dr of db.drills) { const d = daysUntil(dr.date); if (d >= 0 && d <= 14) out.push({lvl:'blue', t: dr.title || 'Drill', sub: d === 0 ? 'Starts today' : `Starts in ${d} days (${mil(dr.date)})`, go:'#/calendar'}); }
+  for (const dr of allDrills()) { const d = daysUntil(dr.date); if (d >= 0 && d <= 14) out.push({lvl:'blue', t: dr.title || 'Drill', sub: d === 0 ? 'Starts today' : `Starts in ${d} days (${mil(dr.date)})`, go:'#/calendar'}); }
   const order = {red:0, amber:1, blue:2};
   return out.sort((a,b) => order[a.lvl] - order[b.lvl]);
 }
@@ -355,40 +355,54 @@ function viewTasks(){
 }
 
 // ---------- calendar: drill dates ----------
+// Two kinds: unit drill dates (entered by Unit Leadership, shown to everyone approved in the unit) and private ones kept only on this phone.
 let calY = new Date().getFullYear(), calM = new Date().getMonth(), calSel = iso(new Date());
-const drillOn = (dr, day) => dr.date <= day && day <= (dr.end && dr.end >= dr.date ? dr.end : dr.date);
+const isUL = () => !!(window.Cloud && Cloud.isUnitLeader());
+function allDrills(){
+  const sh = (window.Cloud && Cloud.S.access === 'approved' ? Cloud.S.drills || [] : []).map(d => Object.assign({}, d, { shared: true }));
+  return db.drills.map(d => Object.assign({}, d, { shared: false })).concat(sh);
+}
+const drillEnd = dr => (dr.end && dr.end >= dr.date ? dr.end : dr.date);
+const drillOn = (dr, day) => dr.date <= day && day <= drillEnd(dr);
 function drillRow(dr){
   const span = dr.end && dr.end > dr.date ? `${mil(dr.date)} – ${mil(dr.end)}` : mil(dr.date);
-  return `<button class="row" data-go="#/calendar/${dr.id}"><div class="main"><b>${esc(dr.title || 'Drill')}</b><div class="sub">${esc(span)}${dr.note ? ' · ' + esc(dr.note) : ''}</div></div><span class="chev">›</span></button>`;
+  return `<button class="row" data-go="#/calendar/${dr.id}"><div class="main"><b>${esc(dr.title || 'Drill')}</b><div class="sub">${esc(span)}${dr.note ? ' · ' + esc(dr.note) : ''}</div></div><span class="pill ${dr.shared ? 'g' : ''}">${dr.shared ? 'Unit' : 'Private'}</span><span class="chev">›</span></button>`;
 }
 function viewCalendar(){
-  const first = new Date(calY, calM, 1), days = new Date(calY, calM + 1, 0).getDate(), today = iso(new Date());
+  const all = allDrills(), first = new Date(calY, calM, 1), days = new Date(calY, calM + 1, 0).getDate(), today = iso(new Date());
   let cells = ''; for (let i = 0; i < first.getDay(); i++) cells += '<span class="cd blank"></span>';
   for (let d = 1; d <= days; d++) {
-    const day = calY + '-' + pad(calM + 1) + '-' + pad(d), has = db.drills.some(x => drillOn(x, day));
+    const day = calY + '-' + pad(calM + 1) + '-' + pad(d), has = all.some(x => drillOn(x, day));
     cells += `<button class="cd${day === today ? ' today' : ''}${day === calSel ? ' sel' : ''}" data-act="calPick" data-date="${day}">${d}${has ? '<i></i>' : ''}</button>`;
   }
-  const onDay = db.drills.filter(x => drillOn(x, calSel)).sort((a, b) => a.date.localeCompare(b.date));
-  const upcoming = db.drills.filter(x => (x.end && x.end >= x.date ? x.end : x.date) >= today).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 12);
+  const onDay = all.filter(x => drillOn(x, calSel)).sort((a, b) => a.date.localeCompare(b.date));
+  const upcoming = all.filter(x => drillEnd(x) >= today).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 12);
   let body = `<div class="card" style="margin-top:14px">
       <div class="calhead"><button class="btn" data-act="calPrev" aria-label="Previous month">‹</button><b>${MONTHS[calM]} ${calY}</b><button class="btn" data-act="calNext" aria-label="Next month">›</button></div>
       <div class="calgrid"><span class="cw">S</span><span class="cw">M</span><span class="cw">T</span><span class="cw">W</span><span class="cw">T</span><span class="cw">F</span><span class="cw">S</span>${cells}</div>
       <button class="btn ghost" data-act="calToday" style="margin-top:6px">Today</button></div>`;
   body += `<h2>${esc(mil(calSel))} <button class="btn" data-go="#/calendar/new/${calSel}">+ Add drill</button></h2>` + (onDay.length ? `<div class="list">${onDay.map(drillRow).join('')}</div>` : empty('No drill on this day.'));
   body += `<h2>Upcoming <small>${upcoming.length || ''}</small></h2>` + (upcoming.length ? `<div class="list">${upcoming.map(drillRow).join('')}</div>` : empty('No drill dates yet. Tap + Add drill.'));
+  if (window.Cloud && Cloud.S.access === 'approved' && !isUL()) body += `<p class="note" style="margin:14px 4px 0">Unit drill dates are entered by your unit's leadership. Anything you add yourself stays private on this phone.</p>`;
   return {title:'Calendar', right: btn('+ Add', '#/calendar/new/' + calSel, 'pri'), body};
 }
 function viewDrillForm(id, presetDate){
-  const dr = id ? db.drills.find(x => x.id === id) : null;
-  if (id && !dr) return {title:'Drill', back:'#/calendar', body: empty('Not found.')};
+  const dr = id ? allDrills().find(x => x.id === id) : null;
+  if (id && !dr) return {title:'Drill', back:'#/calendar', body: `<div style="margin-top:14px">${empty('Not found.')}</div>`};
+  if (dr && dr.shared && !isUL()) {   // members can read unit drill dates but not change them
+    const span = dr.end && dr.end > dr.date ? `${mil(dr.date)} – ${mil(dr.end)}` : mil(dr.date);
+    return {title:'Drill', back:'#/calendar', body: `<div class="card" style="margin-top:14px"><b>${esc(dr.title)}</b><div class="note">${esc(span)}</div>${dr.note ? `<p>${esc(dr.note)}</p>` : ''}<div class="note">Unit drill date. Only unit leadership can change it.</div></div>`};
+  }
   const v = dr || { date: presetDate || calSel, end:'', title:'Drill', note:'' };
-  const body = `<form data-form="drill" class="card form" style="margin-top:14px" ${dr ? `data-id="${dr.id}"` : ''}>
+  const canShare = isUL() && Cloud.S.unit && Cloud.S.unit.verified;
+  const body = `<form data-form="drill" class="card form" style="margin-top:14px" ${dr ? `data-id="${dr.id}" data-shared="${dr.shared ? 1 : 0}"` : ''}>
       ${field({k:'title', l:'Title', req:1, ph:'e.g. October drill'}, v.title)}
       ${field({k:'date', l:'Start date', t:'date', req:1}, v.date)}
       ${field({k:'end', l:'End date (optional, for a weekend or multi-day drill)', t:'date'}, v.end)}
       ${field({k:'note', l:'Note (optional)', t:'area'}, v.note)}
+      ${!dr && canShare ? field({k:'who', l:'Who can see it', t:'select', o:[{v:'unit', l:'Everyone in my unit'}, {v:'me', l:'Only me (private on this phone)'}]}, 'unit').replace(/<option value=""[^>]*>—<\/option>/, '') : ''}
       <button class="btn pri block" type="submit">${dr ? 'Save' : 'Add drill'}</button>
-      ${dr ? '<button class="btn danger block" type="button" data-act="delDrill" data-id="' + dr.id + '">Delete drill</button>' : ''}</form>`;
+      ${dr ? '<button class="btn danger block" type="button" data-act="delDrill" data-id="' + dr.id + '" data-shared="' + (dr.shared ? 1 : 0) + '">Delete drill</button>' : ''}</form>`;
   return {title: dr ? 'Edit Drill' : 'New Drill', back:'#/calendar', body};
 }
 function viewPerstat(){
@@ -1035,7 +1049,11 @@ const acts = {
   calNext(){ calM++; if (calM > 11) { calM = 0; calY++; } render(false); },
   calToday(){ const n = new Date(); calY = n.getFullYear(); calM = n.getMonth(); calSel = iso(n); render(false); },
   calPick(el){ calSel = el.dataset.date; render(false); },
-  delDrill(el){ if (!confirm('Delete this drill date?')) return; db.drills = db.drills.filter(x => x.id !== el.dataset.id); save(); goBack('#/calendar'); toast('Drill deleted'); },  setTheme(el){ db.settings.theme = el.dataset.theme === 'light' ? 'light' : 'dark'; save(); applyTheme(); render(false); },
+  delDrill: cloudAct(async el => {
+    if (!confirm('Delete this drill date?')) return;
+    if (el.dataset.shared === '1') await Cloud.deleteDrill(el.dataset.id); else db.drills = db.drills.filter(x => x.id !== el.dataset.id);
+    save(); goBack('#/calendar'); toast('Drill deleted');
+  }),
   async togglePush(){
     if (typeof Notification === 'undefined') return toast('This browser does not support notifications');
     if (db.settings.push && Notification.permission === 'granted') { db.settings.push = false; save(); render(false); return toast('Push notifications off'); }
@@ -1070,11 +1088,16 @@ const forms = {
     s.nextCounsel = o.nextCounsel || '';   // blank means: last counseling plus the default days
     save(); goBack(f.dataset.back || '#/counsel'); toast('Counseling saved');
   },
-  drill(f, o){
+  async drill(f, o){
     if (!o.title || !o.date) return toast('Add a title and a start date');
     if (o.end && o.end < o.date) return toast('The end date is before the start date');
     const rec = { title:o.title, date:o.date, end:o.end || '', note:o.note || '' }, id = f.dataset.id;
-    if (id) Object.assign(db.drills.find(x => x.id === id), rec); else db.drills.push(Object.assign({ id: uid() }, rec));
+    const shared = id ? f.dataset.shared === '1' : o.who === 'unit';
+    try {
+      if (shared) await Cloud.saveDrill(rec, id);
+      else if (id) Object.assign(db.drills.find(x => x.id === id), rec);
+      else db.drills.push(Object.assign({ id: uid() }, rec));
+    } catch (e) { return toast(Cloud.msg(e)); }
     calSel = o.date; calY = +o.date.slice(0, 4); calM = +o.date.slice(5, 7) - 1;
     save(); goBack('#/calendar'); toast('Drill saved');
   },  task(f, o){
