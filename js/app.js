@@ -205,11 +205,11 @@ function viewHome(){
       <div class="stat" data-go="#/perstat"><b class="g">${present}</b><span>Present</span></div>
       <div class="stat" data-go="#/perstat"><b class="${s.length - present ? 'a' : ''}">${s.length - present}</b><span>Away</span></div>
     </div>
-    <div class="list" style="margin-top:14px">
-      <button class="row" data-go="#/roster"><div class="main"><b>Roster</b><div class="sub">${s.length} soldier${s.length === 1 ? '' : 's'}</div></div><span class="chev">›</span></button>
-      <button class="row" data-go="#/tasks"><div class="main"><b>Tasks</b><div class="sub">${db.tasks.filter(t => !t.done).length} open</div></div><span class="chev">›</span></button>
-      <button class="row" data-go="#/chain"><div class="main"><b>Chain of Command</b><div class="sub">${chainSorted().filter(c => c.name).length} of ${db.chain.length} filled in</div></div><span class="chev">›</span></button>
-      <button class="row" data-go="#/account"><div class="main"><b>Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
+    <div class="tiles">
+      <button class="tile" data-go="#/roster"><b>Roster</b><span>${s.length} soldier${s.length === 1 ? '' : 's'}</span></button>
+      <button class="tile" data-go="#/tasks"><b>Tasks</b><span>${db.tasks.filter(t => !t.done).length} open</span></button>
+      <button class="tile" data-go="#/chain"><b>Chain of Command</b><span>${chainSorted().filter(c => c.name).length} of ${db.chain.length} filled in</span></button>
+      <button class="tile" data-go="#/account"><b>Unit</b><span>${esc(accountSummary())}</span></button>
     </div>
     <h2>Alerts <small>${al.length || ''}</small></h2>`;
   if (!s.length) body += empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`);
@@ -227,7 +227,7 @@ function viewRoster(){
   for (const [g, arr] of Object.entries(groups)) {
     body += `<div class="grp"><h2>${esc(g)} <small>${arr.length}</small></h2><div class="list">${arr.map(soldierRow).join('')}</div></div>`;
   }
-  return {title:'Roster', right: btn('+ Add', '#/soldier/new', 'pri'), body};
+  return {title:'Roster', back:'#/home', right: btn('+ Add', '#/soldier/new', 'pri'), body};
 }
 function soldierRow(s){
   const srch = [s.rank, s.last, s.first, s.position, s.squad, s.mos].join(' ').toLowerCase();
@@ -333,7 +333,7 @@ function viewTasks(){
       <button class="btn pri block" type="submit">Add task</button></form>`;
   body += `<h2>Open <small>${open.length || ''}</small></h2>` + (open.length ? `<div class="list">${open.map(taskRow).join('')}</div>` : empty('Nothing open.'));
   if (done.length) body += `<h2>Completed <button class="btn ghost" data-act="clearDone">Clear</button></h2><div class="list">${done.slice(0,30).map(taskRow).join('')}</div>`;
-  return {title:'Tasks', body};
+  return {title:'Tasks', back:'#/home', body};
 }
 
 function viewPerstat(){
@@ -386,7 +386,7 @@ function accountSummary(){
 }
 const PLATOON_NAMES = ['Headquarters', '1st Platoon', '2nd Platoon', '3rd Platoon', '4th Platoon', 'Maintenance'];
 function viewAccount(){
-  const C = window.Cloud, back = '#/more';
+  const C = window.Cloud, back = '#/home';
   if (!C) return {title:'Unit', back, body: `<div style="margin-top:14px">${empty('Online features did not load. Check your connection and reopen the app.')}</div>`};
   const s = C.S;
   if (!s.ready) return {title:'Unit', back, body: `<div style="margin-top:14px">${empty('Connecting…')}</div>`};
@@ -472,7 +472,7 @@ function viewInbox(){
   const C = window.Cloud, items = C ? C.S.inbox : [];
   let body = items.length ? `<div style="margin-top:14px" class="list">${items.map(i => `<button class="row" data-act="readItem" data-id="${i.id}"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><div class="main" style="${i.read ? 'color:var(--mut)' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></div><span class="chev">›</span></button>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
     : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in to receive alerts.')}</div>`;
-  return {title:'Alerts', back:'#/more', body};
+  return {title:'Alerts', body};
 }
 // Copy new platoon members' profiles into the leader's local roster (private leader data stays local).
 function syncRoster(){
@@ -770,7 +770,7 @@ function viewChain(){
   body += `<h2>Your leaders</h2>` + (subs.length ? `<div class="list">${subs.join('')}</div>` : empty('Soldiers on your roster whose duty position includes "leader" or "sergeant" show up here.'));
   body += `<button class="btn block" data-go="#/chain/new">+ Add position</button>`;
   body += `<p class="note" style="margin-top:18px">Fill in who is above you. When unit connections are added, this will fill in automatically from people in your unit.</p>`;
-  return {title:'Chain of Command', back:'#/more', body};
+  return {title:'Chain of Command', back:'#/home', body};
 }
 function viewChainForm(id){
   const c = id ? db.chain.find(x => x.id === id) : {order: (Math.max(0, ...db.chain.map(x => x.order || 0)) + 1)};
@@ -791,7 +791,7 @@ function viewMore(){
       <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([db.me.position, p.uic ? unitName(p.uic) : ''].filter(Boolean).join(' · ') || 'Name, rank and unit')}</div></div><span class="chev">›</span></button>
       ${window.Cloud && Cloud.isUnitLeader() ? `<button class="row" data-go="#/leadership"><div class="main"><b>Unit Leadership</b><div class="sub">${Cloud.S.requests.length ? Cloud.S.requests.length + ' waiting for approval' : 'Approve joiners, manage leaders'}</div></div>${Cloud.S.requests.length ? `<span class="pill r">${Cloud.S.requests.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
       ${window.Cloud && Cloud.S.isOwner ? `<button class="row" data-go="#/owner"><div class="main"><b>Owner: verify units</b><div class="sub">${Cloud.S.unverified.length ? Cloud.S.unverified.length + ' waiting' : 'No units waiting'}</div></div>${Cloud.S.unverified.length ? `<span class="pill r">${Cloud.S.unverified.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
-      <button class="row" data-go="#/inbox"><div class="main"><b>Alerts</b><div class="sub">${esc(window.Cloud && Cloud.S.user ? (Cloud.unread() ? Cloud.unread() + ' new' : 'No new alerts') : 'Sign in to receive alerts')}</div></div>${window.Cloud && Cloud.unread() ? `<span class="pill r">${Cloud.unread()}</span>` : ''}<span class="chev">›</span></button></div>`;
+    </div>`;
   body += `<h2>Notes <button class="btn" data-go="#/note/new">+ New</button></h2>`;
   body += notes.length ? `<div class="list">${notes.map(n => `<button class="row" data-go="#/note/${n.id}"><div class="main"><b>${esc(n.title || 'Untitled')}</b><div class="sub">${esc((n.body || '').slice(0,80))}</div></div><span class="chev">›</span></button>`).join('')}</div>` : empty('Meeting notes, training schedules, key info.');
   body += `<form data-form="settings"><h2>Settings</h2><div class="card form">
@@ -858,12 +858,12 @@ function render(scroll){
     case 'note': v = viewNote(b === 'new' ? null : b); break;
     default: v = viewHome();
   }
-  const tab = {soldier:'roster', perstat:'home', note:'more', profile:'more', chain:'more', account:'more', inbox:'more', unit:'more', person:'more', leadership:'more', owner:'more'}[a] || (['roster','counsel','tasks','me','more'].includes(a) ? a : 'home');
+  const tab = {soldier:'home', roster:'home', tasks:'home', perstat:'home', note:'more', profile:'more', chain:'home', account:'home', inbox:'inbox', unit:'home', person:'more', leadership:'more', owner:'more'}[a] || (['counsel','me','more'].includes(a) ? a : 'home');
   document.querySelectorAll('nav.tabs a').forEach(el => el.classList.toggle('on', el.dataset.tab === tab));
   $('#hdr').innerHTML = (v.back ? `<button class="btn ghost" data-back="${v.back}" style="font-size:17px">‹ Back</button>` : '') + `<h1>${esc(v.title)}</h1>` + (v.right || '');
   $('#view').innerHTML = v.body;
   document.title = v.title + ' · The Green Book';
-  const moreTab = document.querySelector('nav.tabs a[data-tab=more]'), n = window.Cloud ? Cloud.unread() : 0;
+  const moreTab = document.querySelector('nav.tabs a[data-tab=inbox]'), n = window.Cloud ? Cloud.unread() : 0;
   let bd = moreTab.querySelector('.badge');
   if (n && !bd) { bd = document.createElement('span'); bd.className = 'badge'; moreTab.appendChild(bd); }
   if (bd) { if (n) bd.textContent = n; else bd.remove(); }
