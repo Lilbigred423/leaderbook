@@ -67,7 +67,8 @@ function normalize(d){
     tasks: Array.isArray(d.tasks) ? d.tasks : [],
     notes: Array.isArray(d.notes) ? d.notes : [],
     profile: Object.assign({}, d.profile || {}),
-    me: Object.assign({}, d.me || {}, { contacts: Array.isArray(d.me && d.me.contacts) ? d.me.contacts : [] }),   // me.share = which sections leaders may see
+    me: Object.assign({}, d.me || {}, { contacts: Array.isArray(d.me && d.me.contacts) ? d.me.contacts : [] },
+      (d.profile && d.profile.position && !(d.me && d.me.position)) ? { position: d.profile.position } : {}),   // duty position moved from My Profile to I Love Me   // me.share = which sections leaders may see
     chain: Array.isArray(d.chain) ? d.chain : b.chain,
     settings: Object.assign(b.settings, d.settings || {})
   };
@@ -358,7 +359,6 @@ const PROFILE_FIELDS = [
   {k:'phone', l:'Phone number', t:'tel', req:1, ac:'tel'},
   {k:'milEmail', l:'Military email', t:'email', req:1, ph:'name@army.mil', ac:'email'},
   {k:'email', l:'Civilian email', t:'email', req:1, ac:'email'},
-  {k:'position', l:'Duty position (optional)', ph:'e.g. Platoon Sergeant'},
   {sec:'Your unit'},
   {k:'unit', l:'Unit / platoon name', ph:'e.g. 1st PLT, B Co, 2-5 IN'},
   {k:'uic', l:'UIC', ph:'6 characters, e.g. WABC12'}
@@ -476,7 +476,9 @@ function syncRoster(){
   let changed = false;
   for (const m of st.members) {
     if (m.uid === st.user.uid) continue;
-    const f = {}; ['rank','first','last','position','mos','phone','email','milEmail'].forEach(k => { if (m[k]) f[k] = m[k]; });
+    const f = {}; ['rank','first','last','mos','phone','email','milEmail'].forEach(k => { if (m[k]) f[k] = m[k]; });
+    const sv = st.shared && st.shared[m.uid] && st.shared[m.uid].sections && st.shared[m.uid].sections.service;   // duty position comes from I Love Me, if shared
+    if (sv && sv.position) f.position = sv.position;
     const s = db.soldiers.find(x => x.cloudUid === m.uid);
     if (!s) { db.soldiers.push(Object.assign({id: uid(), cloudUid: m.uid, status:'Present', squad:''}, f)); changed = true; }
     else for (const k in f) if (s[k] !== f[k]) { s[k] = f[k]; changed = true; }
@@ -584,6 +586,7 @@ const ME_SECTIONS = [
     {k:'children', l:'Children (names and ages)', t:'area'},
     {k:'familyNotes', l:'Other dependents / family notes', t:'area'}]},
   {id:'service', title:'Service dates', fields:[
+    {k:'position', l:'Duty position', ph:'e.g. Platoon Sergeant'},
     {k:'basd', l:'Entered service (BASD)', t:'date'},
     {k:'dor', l:'Date of rank', t:'date'},
     {k:'arrived', l:'Arrived at this unit', t:'date'},
@@ -693,7 +696,7 @@ function meAlerts(){
 function viewMe(){
   const p = db.profile, m = db.me;
   let body = `<div class="card hero"><div class="nm">${esc([p.rank, p.first, p.last].filter(Boolean).join(' ') || 'Me')}</div>
-    <div class="ps">${esc([p.position, p.mos, p.unit].filter(Boolean).join(' · ') || 'Basic profile')}</div>
+    <div class="ps">${esc([m.position, p.mos, p.unit].filter(Boolean).join(' · ') || 'Basic profile')}</div>
     <div class="qa"><button class="btn" data-go="#/profile">Edit basic profile</button></div></div>
     <p class="note" style="margin:10px 4px 0">Saved on this phone and included in your backup. Your unit never sees it. Your platoon leaders see only the sections you choose to share.</p>
     <button class="row" data-go="#/me/share" style="margin-top:10px"><div class="main"><b>Sharing with platoon leaders</b><div class="sub">${esc(ME_SECTIONS.filter(s => s.id !== 'notes' && shareOn(s.id)).map(s => s.title).join(', ') || 'Nothing shared')}</div></div><span class="chev">›</span></button>`;
@@ -765,7 +768,7 @@ function chainSorted(){ return [...db.chain].sort((a,b) => (a.order||0) - (b.ord
 function viewChain(){
   const p = db.profile, me = [p.rank, p.last].filter(Boolean).join(' ');
   const rows = chainSorted().map(c => `<button class="row" data-go="#/chain/${c.id}"><div class="main"><b>${esc(c.role)}</b><div class="sub">${esc(c.name || 'Not set — tap to add')}</div></div>${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g,''))}" data-act="stop">Call</a>` : ''}<span class="chev">›</span></button>`);
-  const mine = `<div class="row" style="border-top:0;background:var(--card2)"><span class="dot" style="background:var(--acc)"></span><div class="main"><b>${esc(p.position || 'You')}</b><div class="sub">${esc(me || 'Set up your profile')}${p.uic ? ' · UIC ' + esc(p.uic) : ''} · you</div></div></div>`;
+  const mine = `<div class="row" style="border-top:0;background:var(--card2)"><span class="dot" style="background:var(--acc)"></span><div class="main"><b>${esc(db.me.position || 'You')}</b><div class="sub">${esc(me || 'Set up your profile')}${p.uic ? ' · UIC ' + esc(p.uic) : ''} · you</div></div></div>`;
   const subs = sortSoldiers(db.soldiers).filter(s => s.position && /leader|sergeant|sgt|ldr/i.test(s.position)).map(s => `<button class="row" data-go="#/soldier/${s.id}"><div class="main"><b>${esc(s.position)}</b><div class="sub">${esc(nm(s))}</div></div><span class="chev">›</span></button>`);
   let body = `<h2>Above you</h2><div class="list">${rows.join('')}</div>`;
   body += `<h2>You</h2><div class="list">${mine}</div>`;
@@ -790,7 +793,7 @@ function viewMore(){
   const signedIn = window.Cloud && Cloud.S.user;
   let body = signedIn ? `<div class="card" style="margin-top:14px;display:flex;align-items:center;gap:10px"><div class="main" style="flex:1;min-width:0"><b>Signed in</b><div class="note" style="overflow:hidden;text-overflow:ellipsis">${esc(Cloud.S.user.email)}</div></div><button class="btn danger" data-act="signOut">Sign out</button></div>` : '';
   body += `<h2>Profile</h2><div class="list">
-      <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([p.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, position and UIC')}</div></div><span class="chev">›</span></button>
+      <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([db.me.position, p.uic ? 'UIC ' + p.uic : ''].filter(Boolean).join(' · ') || 'Name, rank and UIC')}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/account"><div class="main"><b>Account &amp; Unit</b><div class="sub">${esc(accountSummary())}</div></div><span class="chev">›</span></button>
       <button class="row" data-go="#/unit"><div class="main"><b>Unit Directory</b><div class="sub">${esc(window.Cloud && Cloud.S.access === 'approved' ? Cloud.S.people.length + ' in unit ' + Cloud.S.me.uic : 'Join a unit to see it')}</div></div><span class="chev">›</span></button>
       ${window.Cloud && Cloud.isUnitLeader() ? `<button class="row" data-go="#/leadership"><div class="main"><b>Unit Leadership</b><div class="sub">${Cloud.S.requests.length ? Cloud.S.requests.length + ' waiting for approval' : 'Approve joiners, manage leaders'}</div></div>${Cloud.S.requests.length ? `<span class="pill r">${Cloud.S.requests.length}</span>` : ''}<span class="chev">›</span></button>` : ''}

@@ -26,7 +26,7 @@ const S = { ready:false, user:null, me:null, unit:null, access:'none', isOwner:f
 const DAY = 864e5, INACTIVE_DAYS = 90;
 let unsubs = [];
 const notify = () => { if (window.onCloudChange) window.onCloudChange(); };
-const SHARED = ['rank','first','last','position','mos','phone','email','milEmail'];
+const SHARED = ['rank','first','last','mos','phone','email','milEmail'];   // duty position lives in I Love Me, shared with platoon leaders only
 const UIC_RE = /^[A-Z0-9]{6}$/;
 
 function pub(){ const p = (window.db_profile ? window.db_profile() : {}); const o = {}; SHARED.forEach(k => o[k] = p[k] || ''); return o; }
