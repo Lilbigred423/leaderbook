@@ -774,7 +774,7 @@ function viewMe(){
   for (const sec of ME_SECTIONS) {
     if (sec.special) {
       body += `<h2>${esc(sec.title)} <button class="btn" data-go="#/me/contact/new">+ Add</button></h2>`;
-      body += m.contacts.length ? `<div class="list">${m.contacts.map(c => `<button class="row" data-go="#/me/contact/${c.id}"><div class="main"><b>${esc(c.name)}${c.primary === 'Yes' ? ' ★' : ''}</b><div class="sub">${esc([c.relation, c.phone].filter(Boolean).join(' · '))}</div></div>${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}" data-act="stop">Call</a>` : ''}<span class="chev">›</span></button>`).join('')}</div>` : empty('No emergency contacts yet. Add at least two.');
+      body += m.contacts.length ? `<div class="list">${m.contacts.map(c => `<button class="row" data-go="#/me/contact/${c.id}"><div class="main"><b>${esc(c.name)}${c.primary === 'Yes' ? ' ★' : ''}</b><div class="sub">${esc([c.relation, c.phone].filter(Boolean).join(' · '))}</div></div>${c.phone ? `<a class="btn" href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}" data-act="stop">Call</a>` : ''}<span class="chev">›</span></button>`).join('')}</div>` : empty('No emergency contacts yet. Add as many as you like.');
       continue;
     }
     const rows = [];
