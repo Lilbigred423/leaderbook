@@ -425,7 +425,65 @@ function syncRoster(){
   }
   if (changed) save();
 }
+// ---------- sign-in gate: nothing else is shown until the person is signed in ----------
+const gate = { mode:'in', busy:false, start:Date.now(), email:'' };
+window.__wasGated = true;
+const isGated = () => !(window.Cloud && Cloud.S.ready && Cloud.S.user);
+function gateMsg(t, ok){ const el = $('#gateMsg'); if (el) { el.textContent = t || ''; el.className = 'gate-msg' + (ok ? ' ok' : ''); } }
+function gateBusy(b){ gate.busy = b; const bt = $('#gateBtn'); if (bt) bt.disabled = b; }
+function gateShell(inner){ return `<div class="gate"><div class="gate-logo">GB</div><h1>The Green Book</h1>${inner}</div>`; }
+function viewGate(){
+  if (!window.Cloud) {
+    if (Date.now() - gate.start > 8000) return gateShell(`<p class="note">Could not connect. Check your signal and try again.</p><button class="btn pri block" data-act="reload">Try again</button>`);
+    return gateShell(`<p class="note">Loading…</p>`);
+  }
+  if (!Cloud.S.ready || Cloud.S.user) return gateShell(`<p class="note">Loading…</p>`);
+  const m = gate.mode;
+  const heading = {in:'Sign in to continue', up:'Create your account', reset:'Reset your password'}[m];
+  const btn = {in:'Sign in', up:'Create account', reset:'Send reset email'}[m];
+  let body = `<p class="gate-sub">${heading}</p>`;
+  if (m === 'reset') body += `<p class="note" style="text-align:center">Enter the email you signed up with and we will send you a link to choose a new password.</p>`;
+  body += `<form id="gateForm" data-form="gate" class="card form" novalidate>
+    ${field({k:'email', l:'Email', t:'email', ac:'email'}, gate.email)}
+    ${m === 'reset' ? '' : field({k:'password', l:m === 'up' ? 'Password (8 or more characters)' : 'Password', t:'password', ac: m === 'up' ? 'new-password' : 'current-password'}, '')}
+    ${m === 'up' ? field({k:'confirm', l:'Confirm password', t:'password', ac:'new-password'}, '') : ''}
+    <div id="gateMsg" class="gate-msg" role="alert"></div>
+    <button id="gateBtn" class="btn pri block" type="submit">${btn}</button></form>`;
+  const link = (mode, label) => `<button class="btn ghost" type="button" data-act="gateMode" data-mode="${mode}">${label}</button>`;
+  body += `<div class="gate-links">${m === 'in' ? link('up', 'Create an account') + link('reset', 'Forgot password?') : m === 'up' ? link('in', 'Already have an account? Sign in') : link('in', 'Back to sign in')}</div>`;
+  body += `<p class="note" style="text-align:center;margin-top:22px">Only your profile is shared with your unit. Your leader's book stays on this phone.</p>`;
+  return gateShell(body);
+}
+async function gateSubmit(o){
+  if (gate.busy) return;
+  const m = gate.mode; gate.email = o.email || '';
+  if (!o.email) return gateMsg('Enter your email address.');
+  if (m !== 'reset' && !o.password) return gateMsg('Enter your password.');
+  if (m === 'up') {
+    if (o.password.length < 8) return gateMsg('Your password needs 8 or more characters.');
+    if (o.password !== o.confirm) return gateMsg('The two passwords do not match.');
+  }
+  gateMsg(''); gateBusy(true);
+  try {
+    if (m === 'in') await Cloud.signIn(o.email, o.password);
+    else if (m === 'up') await Cloud.signUp(o.email, o.password);
+    else {
+      try { await Cloud.resetPw(o.email); } catch (e) { if (e.code !== 'auth/user-not-found') throw e; }
+      gateMsg('If an account exists for that email, a reset link is on its way. Check your spam folder too.', true);
+    }
+  } catch (e) { gateMsg(Cloud.msg(e)); }
+  gateBusy(false);
+}
+setTimeout(() => { if (!window.Cloud) render(false); }, 8500);
+
 window.onCloudChange = () => {
+  const g = isGated();
+  if (g !== window.__wasGated) {
+    window.__wasGated = g; gate.mode = 'in'; gate.email = ''; gate.busy = false;   // next visit to the gate starts at Sign in
+    if (document.activeElement) document.activeElement.blur();
+    render(true); return;
+  }
+  if (g) { if (!$('#gateBtn')) render(false); return; }   // on the sign-in screen, leave the form alone
   syncRoster();
   const el = document.activeElement;
   if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
@@ -495,6 +553,13 @@ function notFound(){ return {title:'Not found', back:'#/home', body: `<div style
 let prevHash = null;
 function parts(){ return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean); }
 function render(scroll){
+  const gated = isGated();
+  document.body.classList.toggle('gate-on', gated);
+  if (gated) {
+    $('#hdr').innerHTML = ''; $('#view').innerHTML = viewGate(); document.title = 'Sign in · The Green Book';
+    if (scroll) window.scrollTo(0, 0);
+    return;
+  }
   const [a = 'home', b, c] = parts();
   let v;
   switch (a) {
@@ -541,6 +606,8 @@ function cloudAct(fn){
   };
 }
 const acts = {
+  gateMode(el){ const f = $('#gateForm'); if (f && f.email) gate.email = f.email.value.trim(); gate.mode = el.dataset.mode; render(false); },
+  reload(){ location.reload(); },
   demo(){
     const d = n => iso(new Date(Date.now() + n * DAY));
     const mk = (o) => Object.assign({id: uid(), status:'Present'}, o);
@@ -654,6 +721,7 @@ const forms = {
     db.profile = o; save(); goBack('#/more'); toast('Profile saved');
     if (window.Cloud) Cloud.syncProfile().catch(() => {});
   },
+  gate(f, o){ gateSubmit(o); },
   signin(f, o){
     cloudAct(async () => {
       if (!o.email || !o.password) return toast('Enter your email and password');

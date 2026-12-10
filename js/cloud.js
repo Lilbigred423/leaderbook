@@ -81,7 +81,7 @@ function subscribeInbox(){
 
 onAuthStateChanged(auth, async user => {
   stopAll();
-  Object.assign(S, { user, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], inbox:[], error:'', notice:'' });
+  Object.assign(S, { ready:false, user, me:null, unit:null, platoon:null, platoons:[], platoonsLoaded:false, members:[], inbox:[], error:'', notice:'' });
   if (user) { try { await loadMe(); } catch (e) { S.error = msg(e); } }
   S.ready = true;
   notify();
