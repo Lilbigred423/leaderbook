@@ -478,7 +478,7 @@ function viewAccount(){
   if (!s.me || !s.me.uic) {
     body += `<h2>Connect to your unit</h2><div class="card">`;
     if (!p.last || !uic) body += `<p class="note" style="margin-top:0">First choose your unit in your profile.</p><button class="btn pri block" data-go="#/profile">Open My Profile</button>`;
-    else body += `<p class="note" style="margin-top:0">Your profile says <b>${esc(nm(p))}</b>, unit <b>${un(uic)}</b>. This sends a join request to the unit's leadership. Once approved, everyone in the unit can see your basic profile. If nobody has joined this unit yet, you start it, and the app owner verifies it first.</p><button class="btn pri block" data-act="joinUnit">Request to join</button>`;
+    else body += `<p class="note" style="margin-top:0">Your profile says <b>${esc(nm(p))}</b>, unit <b>${un(uic)}</b>. This sends a join request to the unit's leadership. Once approved, everyone in the unit can see your basic profile. If nobody has joined this unit yet, you start it and become its first leader.</p><button class="btn pri block" data-act="joinUnit">Request to join</button>`;
     body += `</div>`;
   } else if (s.access !== 'approved') {
     if (uic && uic !== s.me.uic) body += `<div class="card" style="margin-top:14px"><p class="note" style="margin-top:0">Your profile unit (<b>${un(uic)}</b>) is different from the unit you asked to join (<b>${un(s.me.uic)}</b>).</p><button class="btn pri block" data-act="joinUnit">Switch to ${un(uic)}</button></div>`;
@@ -516,7 +516,7 @@ function viewAccount(){
 // ---------- Unit Leadership: approve joiners, manage the leadership group, remove people ----------
 function viewLeadership(){
   const C = window.Cloud, s = C && C.S;
-  if (!s || !C.isUnitLeader()) return {title:'Unit Leadership', back:'#/more', body: `<div style="margin-top:14px">${empty('Only Unit Leadership can open this. Leadership starts working once the app owner has verified your unit.')}</div>`};
+  if (!s || !C.isUnitLeader()) return {title:'Unit Leadership', back:'#/more', body: `<div style="margin-top:14px">${empty('Only Unit Leadership can open this. Unit leaders manage who is in the unit.')}</div>`};
   const me = s.user.uid, leaders = s.unit.leaders || [], info = s.unit.leaderInfo || {};
   let body = `<p class="note" style="margin:14px 4px 0">Any one leader can approve or deny a request. Leaders are alerted when the group changes.</p>`;
   body += `<h2>Join requests <small>${s.requests.length}</small></h2>` + (s.requests.length ? `<div class="list">${s.requests.map(r => `<div class="row"><div class="main"><b>${esc(nm(r))}${r.first ? ', ' + esc(r.first) : ''}</b><div class="sub">${esc([r.mos, r.phone, r.milEmail].filter(Boolean).join(' · ') || 'No details')}</div></div><button class="btn pri" data-act="approve" data-id="${esc(r.uid)}">Approve</button><button class="btn danger" data-act="deny" data-id="${esc(r.uid)}">Deny</button></div>`).join('')}</div>` : empty('No one is waiting.'));
@@ -864,7 +864,7 @@ function viewMore(){
   body += `<h2>Profile</h2><div class="list">
       <button class="row" data-go="#/profile"><div class="main"><b>${esc(pn || 'Set up your profile')}</b><div class="sub">${esc([db.me.position, p.uic ? unitName(p.uic) : ''].filter(Boolean).join(' · ') || 'Name, rank and unit')}</div></div><span class="chev">›</span></button>
       ${window.Cloud && Cloud.isUnitLeader() ? `<button class="row" data-go="#/leadership"><div class="main"><b>Unit Leadership</b><div class="sub">${Cloud.S.requests.length ? Cloud.S.requests.length + ' waiting for approval' : 'Approve joiners, manage leaders'}</div></div>${Cloud.S.requests.length ? `<span class="pill r">${Cloud.S.requests.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
-      ${window.Cloud && Cloud.S.isOwner ? `<button class="row" data-go="#/owner"><div class="main"><b>Owner: verify units</b><div class="sub">${Cloud.S.unverified.length ? Cloud.S.unverified.length + ' waiting' : 'No units waiting'}</div></div>${Cloud.S.unverified.length ? `<span class="pill r">${Cloud.S.unverified.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
+      ${window.Cloud && Cloud.S.isOwner && Cloud.S.unverified.length ? `<button class="row" data-go="#/owner"><div class="main"><b>Owner: verify units</b><div class="sub">${Cloud.S.unverified.length ? Cloud.S.unverified.length + ' waiting' : 'No units waiting'}</div></div>${Cloud.S.unverified.length ? `<span class="pill r">${Cloud.S.unverified.length}</span>` : ''}<span class="chev">›</span></button>` : ''}
     </div>`;
   body += `<h2>Notes <button class="btn" data-go="#/note/new">+ New</button></h2>`;
   body += notes.length ? `<div class="list">${notes.map(n => `<button class="row" data-go="#/note/${n.id}"><div class="main"><b>${esc(n.title || 'Untitled')}</b><div class="sub">${esc((n.body || '').slice(0,80))}</div></div><span class="chev">›</span></button>`).join('')}</div>` : empty('Meeting notes, training schedules, key info.');

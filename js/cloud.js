@@ -157,7 +157,7 @@ const Cloud = {
   },
 
   // Connect the profile to its UIC. The first person to use a UIC becomes its administrator.
-  // Ask to join a unit. A brand-new UIC is created unverified and waits for the app owner.
+  // Ask to join a unit. A unit nobody has used yet is started by the first person, who becomes its first leader.
   // An existing unit sends a request that its Unit Leadership group approves or denies.
   async joinUnit(){
     const p = pub(), uic = (window.db_profile ? window.db_profile() : {}).uic || '';
@@ -166,9 +166,12 @@ const Cloud = {
     if (S.me && S.me.uic && S.me.uic !== uic) await Cloud.leaveUnit();
     const ur = doc(fs, 'units', uic), snap = await getDoc(ur);
     if (!snap.exists()) {
-      await setDoc(ur, { adminUid: me(), verified: false, leaders: [me()], leaderInfo: { [me()]: label(p) }, createdAt: serverTimestamp() });
+      // No owner approval: a new unit is ready at once. (The fallback covers database rules that have not been updated yet.)
+      const unit = { adminUid: me(), verified: true, leaders: [me()], leaderInfo: { [me()]: label(p) }, createdAt: serverTimestamp() };
+      try { await setDoc(ur, unit); }
+      catch (e) { if (e.code !== 'permission-denied') throw e; unit.verified = false; await setDoc(ur, unit); }
       await setDoc(doc(ur, 'approved', me()), { at: Date.now() });
-      try { const o = await getDoc(doc(fs, 'config', 'owner')); if (o.exists()) await sendAlert(o.data().uid, { type:'unit', text: `${label(p)} started ${uname(uic)}. It needs your verification.` }); } catch (e) {}
+      try { const o = await getDoc(doc(fs, 'config', 'owner')); if (o.exists()) await sendAlert(o.data().uid, { type:'unit', text: `${label(p)} started ${uname(uic)} and is now in its Unit Leadership.` }); } catch (e) {}
     } else if (!(await getDoc(doc(ur, 'approved', me()))).exists()) {
       await setDoc(doc(ur, 'requests', me()), Object.assign({}, p, { uid: me(), label: label(p), createdAtMs: Date.now() }));
       for (const l of (snap.data().leaders || [])) await sendAlert(l, { type:'request', text: `${label(p)} asked to join your unit. Open More, then Unit Leadership, to approve or deny.` });

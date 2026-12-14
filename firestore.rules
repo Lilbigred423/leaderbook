@@ -41,14 +41,15 @@ service cloud.firestore {
       allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
-    // A unit starts unverified. The app owner verifies it. Its Unit Leadership group approves joiners.
+    // A unit is ready as soon as its first member starts it (no owner approval). That person is its first
+    // Unit Leadership member, and Unit Leadership approves joiners. The owner can still delete a unit.
     match /units/{uic} {
       allow get: if signedIn();
       allow list: if isOwner();
       allow create: if signedIn()
         && request.resource.data.adminUid == request.auth.uid
         && request.resource.data.leaders == [request.auth.uid]
-        && request.resource.data.verified == false;
+        && request.resource.data.verified == true;
       allow update: if isOwner()
         || (isUnitLeader(uic)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leaders', 'leaderInfo'])
