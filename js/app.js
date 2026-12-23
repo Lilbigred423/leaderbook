@@ -1,6 +1,9 @@
 'use strict';
 // ---------- constants ----------
-const KEY = 'leaderbook.v1';
+// The offline copy (offline/index.html) sets GB_OFFLINE: no sign-in, no database, everything typed in by hand.
+// It has its own storage key so it never shares data with the online app on the same site.
+const OFFLINE = !!window.GB_OFFLINE;
+const KEY = OFFLINE ? 'greenbook-offline.v1' : 'leaderbook.v1';
 const RANKS = ['PV1','PV2','PFC','SPC','CPL','SGT','SSG','SFC','MSG','1SG','SGM','CSM','WO1','CW2','CW3','2LT','1LT','CPT','CIV'];
 const STATUSES = ['Present','Duty','Leave','Pass','Sick Call','Quarters','Appointment','TDY','School','Hospital','AWOL','Other'];
 const PRESENT = ['Present','Duty'];
@@ -230,7 +233,7 @@ function viewHome(){
       <button class="tile" data-go="#/tasks"><b>Tasks</b><span>${db.tasks.filter(t => !t.done).length} open</span></button>
       <button class="tile" data-go="#/chain"><b>Chain of Command</b><span>${chainSorted().filter(c => c.name).length} of ${db.chain.length} filled in</span></button>
       <button class="tile" data-go="#/counsel"><b>Counsel</b><span>${s.filter(x => { const n = counselNext(x); return n && daysUntil(n) <= 7; }).length} due soon</span></button>
-      <button class="tile" data-go="#/account"><b>Unit</b><span>${esc(accountSummary())}</span></button>
+      ${OFFLINE ? '' : `<button class="tile" data-go="#/account"><b>Unit</b><span>${esc(accountSummary())}</span></button>`}
     </div>`;
   if (!s.length) body += `<div style="margin-top:14px">${empty(`No soldiers yet.<br><br><button class="btn pri" data-go="#/soldier/new">+ Add your first soldier</button><br><br><button class="btn ghost" data-act="demo">or load sample data to look around</button>`)}</div>`;
   body += `<h2>Open tasks</h2>` + (tasks.length ? `<div class="list">${tasks.map(taskRow).join('')}</div>` : empty('No open tasks.'));
@@ -439,8 +442,8 @@ const PROFILE_FIELDS = [
   {k:'uic', l:'Your unit', t:'unit', req:1}
 ];
 function viewProfile(){
-  const body = `<form data-form="profile">${formBody(PROFILE_FIELDS, db.profile)}
-    <div class="card note" style="margin-top:14px">Pick your unit from the list, which comes from the Utah National Guard's official units page. Once a leader of your unit approves you, everyone in the unit can see your name, rank, MOS, phone and emails in the Unit Directory. Your leader's book stays on this phone.</div>
+  const body = `<form data-form="profile">${formBody(OFFLINE ? PROFILE_FIELDS.map(f => f.k === 'uic' ? {k:'unit', l:'Unit / platoon name', ph:'e.g. HHC, 1st Platoon'} : f) : PROFILE_FIELDS, db.profile)}
+    <div class="card note" style="margin-top:14px">${OFFLINE ? 'This is the offline version. Everything stays on this phone and nothing is sent anywhere.' : "Pick your unit from the list, which comes from the Utah National Guard's official units page. Once a leader of your unit approves you, everyone in the unit can see your name, rank, MOS, phone and emails in the Unit Directory. Your leader's book stays on this phone."}</div>
     <button class="btn pri block" type="submit">Save profile</button></form>`;
   return {title:'My Profile', back:'#/more', body};
 }
@@ -543,7 +546,7 @@ function viewInbox(){
   const al = alerts();
   let body = al.length ? `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRowX).join('')}</div>` : '';
   body += items.length ? `<h2>From your unit</h2><div class="list">${items.map(i => `<div class="row"><span class="dot ${i.read ? '' : 'blue'}" style="${i.read ? 'background:var(--line)' : ''}"></span><button class="main" data-act="readItem" data-id="${i.id}" style="background:none;border:0;color:inherit;font:inherit;text-align:left;padding:0;cursor:pointer;${i.read ? 'opacity:.6' : ''}"><b>${esc(i.text)}</b><div class="sub">${esc(when(i.createdAtMs))}</div></button><button type="button" class="x" data-act="clearItem" data-id="${i.id}" aria-label="Clear">×</button></div>`).join('')}</div>` + `<button class="btn block" data-act="markAllRead">Mark all read</button>`
-    : (al.length ? '' : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : 'Sign in to receive alerts.')}</div>`);
+    : (al.length ? '' : `<div style="margin-top:14px">${empty(C && C.S.user ? 'No alerts yet. You will be alerted here when someone joins your platoon.' : OFFLINE ? 'No alerts. Nothing needs attention.' : 'Sign in to receive alerts.')}</div>`);
   if (al.length || items.length) body += `<button class="btn danger block" data-act="clearAll">Clear all alerts</button>`;
   return {title:'Alerts', body};
 }
@@ -566,7 +569,7 @@ function syncRoster(){
 // ---------- sign-in gate: nothing else is shown until the person is signed in ----------
 const gate = { mode:'in', busy:false, start:Date.now(), email:'' };
 window.__wasGated = true;
-const isGated = () => !(window.Cloud && Cloud.S.ready && Cloud.S.user);
+const isGated = () => !OFFLINE && !(window.Cloud && Cloud.S.ready && Cloud.S.user);
 function gateMsg(t, ok){ const el = $('#gateMsg'); if (el) { el.textContent = t || ''; el.className = 'gate-msg' + (ok ? ' ok' : ''); } }
 function gateBusy(b){ gate.busy = b; const bt = $('#gateBtn'); if (bt) bt.disabled = b; }
 function gateShell(inner){ return `<div class="gate"><div class="gate-logo">GB</div><h1>The Green Book</h1>${inner}</div>`; }
@@ -612,7 +615,7 @@ async function gateSubmit(o){
   } catch (e) { gateMsg(Cloud.msg(e)); }
   gateBusy(false);
 }
-setTimeout(() => { if (!window.Cloud) render(false); }, 8500);
+if (!OFFLINE) setTimeout(() => { if (!window.Cloud) render(false); }, 8500);
 
 // ---------- required profile setup: new accounts fill in the basics before anything else ----------
 const REQUIRED = ['rank','first','last','mos','phone','milEmail','email','uic'];
@@ -767,8 +770,8 @@ function viewMe(){
   let body = `<div class="card hero"><div class="nm">${esc([p.rank, p.first, p.last].filter(Boolean).join(' ') || 'Me')}</div>
     <div class="ps">${esc([m.position, p.mos, p.unit].filter(Boolean).join(' · ') || 'Basic profile')}</div>
     <div class="qa"><button class="btn" data-go="#/profile">Edit basic profile</button></div></div>
-    <p class="note" style="margin:10px 4px 0">Saved on this phone and included in your backup. Your unit never sees it. Your platoon leaders see only the sections you choose to share.</p>
-    <button class="row" data-go="#/me/share" style="margin-top:10px"><div class="main"><b>Sharing with platoon leaders</b><div class="sub">${esc(ME_SECTIONS.filter(s => s.id !== 'notes' && shareOn(s.id)).map(s => s.title).join(', ') || 'Nothing shared')}</div></div><span class="chev">›</span></button>`;
+    <p class="note" style="margin:10px 4px 0">Saved on this phone and included in your backup. ${OFFLINE ? 'Nothing is sent anywhere.' : 'Your unit never sees it. Your platoon leaders see only the sections you choose to share.'}</p>
+    ${OFFLINE ? '' : `<button class="row" data-go="#/me/share" style="margin-top:10px"><div class="main"><b>Sharing with platoon leaders</b><div class="sub">${esc(ME_SECTIONS.filter(s => s.id !== 'notes' && shareOn(s.id)).map(s => s.title).join(', ') || 'Nothing shared')}</div></div><span class="chev">›</span></button>`}`;
   const al = meAlerts();
   if (al.length) body += `<h2>Needs attention <small>${al.length}</small></h2><div class="list">${al.map(alertRowX).join('')}</div>`;
   for (const sec of ME_SECTIONS) {
@@ -871,11 +874,11 @@ function viewMore(){
   const pushOn = !!db.settings.push && typeof Notification !== 'undefined' && Notification.permission === 'granted';
   const light = db.settings.theme === 'light';
   body += `<h2>Settings</h2><div class="card">
-      <div class="sw"><div class="main" style="flex:1"><b>Push notifications</b><div class="note" style="margin:2px 0 0">${pushOn ? 'On. New alerts pop up while the app is open.' : typeof Notification === 'undefined' ? 'Not supported on this browser.' : 'Off'}</div></div><button class="btn ${pushOn ? '' : 'pri'}" data-act="togglePush">${pushOn ? 'Turn off' : 'Turn on'}</button></div>
-      <p class="note" style="margin:10px 0 0">Alerts reach you while the app is open. Alerts while it is fully closed need an online sending service this free setup does not have yet. On iPhone, add the app to your Home Screen first.</p>
+      ${OFFLINE ? '' : `      <div class="sw"><div class="main" style="flex:1"><b>Push notifications</b><div class="note" style="margin:2px 0 0">${pushOn ? 'On. New alerts pop up while the app is open.' : typeof Notification === 'undefined' ? 'Not supported on this browser.' : 'Off'}</div></div><button class="btn ${pushOn ? '' : 'pri'}" data-act="togglePush">${pushOn ? 'Turn off' : 'Turn on'}</button></div>
+      <p class="note" style="margin:10px 0 0">Alerts reach you while the app is open. Alerts while it is fully closed need an online sending service this free setup does not have yet. On iPhone, add the app to your Home Screen first.</p>`}
       <div class="note" style="margin:16px 0 8px"><b>Background</b></div>
       <div class="seg"><button class="btn ${light ? '' : 'on'}" data-act="setTheme" data-theme="dark">Dark</button><button class="btn ${light ? 'on' : ''}" data-act="setTheme" data-theme="light">Light</button></div>
-      <button class="btn danger block" data-act="deleteAccount" style="margin-top:18px">Delete account</button></div>`;  body += `<h2>Backup</h2><div class="card">
+      <button class="btn danger block" data-act="${OFFLINE ? 'eraseAll' : 'deleteAccount'}" style="margin-top:18px">${OFFLINE ? 'Erase all data' : 'Delete account'}</button></div>`;  body += `<h2>Backup</h2><div class="card">
       <p class="note" style="margin-top:0">Your data lives <b>only on this phone</b>. Export a backup regularly and save it to Files or iCloud. If you clear Safari's website data, it is erased.</p>
       <button class="btn pri block" data-act="exportData">Export backup</button>
       <button class="btn block" data-act="importData">Restore from backup</button></div>`;
@@ -902,8 +905,8 @@ let prevHash = null;
 function parts(){ return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean); }
 function render(scroll){
   const gated = isGated();
-  if (!gated) claimProfile();
-  const setup = !gated && !profileComplete();
+  if (!gated && !OFFLINE) claimProfile();
+  const setup = !gated && !OFFLINE && !profileComplete();
   document.body.classList.toggle('gate-on', gated || setup);
   if (gated || setup) {
     $('#hdr').innerHTML = ''; $('#view').innerHTML = gated ? viewGate() : viewProfileSetup();
@@ -911,7 +914,8 @@ function render(scroll){
     if (scroll) window.scrollTo(0, 0);
     return;
   }
-  const [a = 'home', b, c] = parts();
+  let [a = 'home', b, c] = parts();
+  if (OFFLINE && ['account','unit','person','leadership','owner'].includes(a)) a = 'home';
   let v;
   switch (a) {
     case 'roster': v = viewRoster(); break;
@@ -1053,20 +1057,21 @@ const acts = {
   calNext(){ calM++; if (calM > 11) { calM = 0; calY++; } render(false); },
   calToday(){ const n = new Date(); calY = n.getFullYear(); calM = n.getMonth(); calSel = iso(n); render(false); },
   calPick(el){ calSel = el.dataset.date; render(false); },
-  delDrill: cloudAct(async el => {
+  async delDrill(el){
     if (!confirm('Delete this drill date?')) return;
-    if (el.dataset.shared === '1') await Cloud.deleteDrill(el.dataset.id); else db.drills = db.drills.filter(x => x.id !== el.dataset.id);
+    if (el.dataset.shared === '1') { try { await Cloud.deleteDrill(el.dataset.id); } catch (e) { return toast(Cloud.msg(e)); } }
+    else db.drills = db.drills.filter(x => x.id !== el.dataset.id);
     save(); goBack('#/calendar'); toast('Drill deleted');
-  }),
+  },
   setTheme(el){ db.settings.theme = el.dataset.theme === 'light' ? 'light' : 'dark'; save(); applyTheme(); render(false); },
   dismissAlert(el){ if (!db.dismissed.includes(el.dataset.key)) db.dismissed.push(el.dataset.key); save(); render(false); },
   clearItem: cloudAct(async el => { await Cloud.deleteItem(el.dataset.id); }),
-  clearAll: cloudAct(async () => {
-    if (!confirm('Clear all alerts? Unit alerts are deleted. Soldier alerts stay hidden until something about them changes.')) return;
+  async clearAll(){
+    if (!confirm(OFFLINE ? 'Clear all alerts? They stay hidden until something about them changes.' : 'Clear all alerts? Unit alerts are deleted. Soldier alerts stay hidden until something about them changes.')) return;
     alerts().forEach(a => db.dismissed.push(akey(a))); save();
-    await Cloud.clearInbox();
-    toast('Alerts cleared');
-  }),
+    if (window.Cloud) { try { await Cloud.clearInbox(); } catch (e) { toast(Cloud.msg(e)); } }
+    render(false); toast('Alerts cleared');
+  },
   async togglePush(){
     if (typeof Notification === 'undefined') return toast('This browser does not support notifications');
     if (db.settings.push && Notification.permission === 'granted') { db.settings.push = false; save(); render(false); return toast('Push notifications off'); }
@@ -1126,8 +1131,10 @@ const forms = {
   },
   profile(f, o){
     if (!o.last) return toast('Last name is required');
-    if (!unitById(o.uic)) return toast('Choose your unit from the list');
-    o.unit = unitName(o.uic);
+    if (!OFFLINE) {
+      if (!unitById(o.uic)) return toast('Choose your unit from the list');
+      o.unit = unitName(o.uic);
+    }
     db.profile = Object.assign({}, o, { uid: db.profile.uid }); save(); goBack('#/more'); toast('Profile saved');
     if (window.Cloud) Cloud.syncProfile().catch(() => {});
   },
